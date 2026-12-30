@@ -1,0 +1,374 @@
+/*
+ * Runs the game's own vital.dll input code against the test build of the proxy.
+ * Usage: harness.exe <folder with vital.dll, its dependencies, DINPUT.dll, GAME.INI>
+ */
+#include <windows.h>
+#include <xinput.h>
+#include <stdio.h>
+#include <math.h>
+
+#define RVA_INIT 0x50050   /* ecx = hwnd, eax = ini path */
+#define RVA_POLL 0x506a0
+#define RVA_DT   0xa4f89c  /* engine frame time, float seconds */
+#define RVA_BTN  0x440dac8 /* mouse button bits */
+#define RVA_FOCUS 0x93e220 /* focus table, 8 bytes per slot, entity id in the first word */
+
+static BYTE *V;
+static HWND g_wnd;
+static void (*SetPad)(const XINPUT_GAMEPAD *);
+static void (*Connect)(LONG);
+static float (*KeyState)(int, int);
+static void (*Enable)(DWORD), (*Disable)(DWORD);
+static int g_fail, g_down[256], g_up[256];
+static int g_msg[16];               /* WM_MOUSEMOVE.. counts, index = message - 0x200 */
+static int g_wheel;
+
+static void Check(const char *n, int ok, const char *fmt, double a, double b)
+{
+    printf("%s  %-44s ", ok ? "PASS" : "FAIL", n);
+    printf(fmt, a, b);
+    puts("");
+    if (!ok) g_fail++;
+}
+
+static LRESULT CALLBACK Proc(HWND w, UINT m, WPARAM a, LPARAM b)
+{
+    if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) { g_down[a & 255]++; return 0; }
+    if (m == WM_KEYUP || m == WM_SYSKEYUP) { g_up[a & 255]++; return 0; }
+    if (m == WM_MOUSEWHEEL) g_wheel += (SHORT)HIWORD(a);
+    if (m >= WM_MOUSEFIRST && m < WM_MOUSEFIRST + 16) g_msg[m - WM_MOUSEFIRST]++;
+    return DefWindowProcA(w, m, a, b);
+}
+static void Pump(void) { MSG m; while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&m); }
+
+static void Init(const char *ini)
+{
+    void *fn = V + RVA_INIT; HWND w = g_wnd;
+    __asm__ volatile("call *%2" : "+c"(w), "+a"(ini) : "r"(fn) : "edx", "memory", "cc");
+}
+static void Poll(float dt) { *(float *)(V + RVA_DT) = dt; ((void (*)(void))(V + RVA_POLL))(); }
+
+static double Now(void)
+{
+    LARGE_INTEGER c, f; QueryPerformanceCounter(&c); QueryPerformanceFrequency(&f);
+    return (double)c.QuadPart / f.QuadPart;
+}
+static const int ids[] = { 1, 2, 0x28, 0x29, 3, 4, 0x24, 0x25, 0x26, 0x27 };
+enum { FWD, BACK, SL, SR, TL, TR, MXN, MXP, MYN, MYP, NID };
+static double acc[NID];
+
+/* Runs the engine poll at a frame rate; acc[] = accumulated value / second. */
+static LONG (*RealMouse)(void);
+static LONG g_hand;          /* real mouse counts during the last run */
+static int RunOnce(double fps, double secs)
+{
+    int lost = 0;
+    double t0, last, next;
+    for (int i = 0; i < 6; i++) { Sleep(8); Pump(); Poll(0.008f); }  /* let filters settle */
+    for (int i = 0; i < NID; i++) { KeyState(ids[i], 2); acc[i] = 0; }
+    RealMouse();
+    t0 = last = Now(); next = t0 + 1 / fps;
+    while (last - t0 < secs) {
+        while (Now() < next) Sleep(next - Now() > 0.003 ? 1 : 0);
+        double n = Now();
+        if (GetForegroundWindow() != g_wnd) lost++;
+        Pump();
+        Poll((float)(n - last)); last = n; next = n + 1 / fps;
+        for (int i = 0; i < NID; i++) acc[i] += KeyState(ids[i], 2);
+    }
+    for (int i = 0; i < NID; i++) acc[i] /= last - t0;
+    g_hand = RealMouse();
+    return lost;
+}
+/* A run disturbed by focus loss or a real mouse says nothing about the mod: redo it. */
+static void Run(double fps, double secs)
+{
+    for (int i = 0; i < 4; i++) {
+        int lost = RunOnce(fps, secs);
+        if (!lost && !g_hand) return;
+        printf("      disturbed (focus lost in %d frames, real mouse moved %ld), retrying\n", lost, g_hand);
+        if (lost) { SetForegroundWindow(g_wnd); SetActiveWindow(g_wnd); Sleep(500); Pump(); }
+    }
+    puts("      still disturbed after 4 tries");
+}
+static void Pad(WORD b, int lt, int rt, double lx, double ly, double rx, double ry)
+{
+    XINPUT_GAMEPAD p = { b, (BYTE)lt, (BYTE)rt, (SHORT)(lx * 32767), (SHORT)(ly * 32767), (SHORT)(rx * 32767), (SHORT)(ry * 32767) };
+    SetPad(&p); Sleep(40);
+}
+static int Near(double v, double want, double tol) { return fabs(v - want) <= tol; }
+
+/* Pretends the player's input goes to an entity of this type, as when driving. */
+static void Focus(DWORD type)
+{
+    static BYTE ent[64];
+    BYTE **cl = (void *)GetProcAddress((HMODULE)V, "?cl_ent@@3PAPAVt_entity@@A");
+    *(DWORD *)(ent + 8) = type;
+    cl[500] = type ? ent : NULL;
+    *(WORD *)(V + RVA_FOCUS + 4 * 8) = type ? 500 : 0;
+    Poll(0.016f); Sleep(30);        /* the mod looks at this from the engine poll */
+}
+static void Centre(void)
+{
+    RECT r; POINT o = { 0, 0 };
+    GetClientRect(g_wnd, &r); ClientToScreen(g_wnd, &o);
+    SetCursorPos(o.x + r.right / 2, o.y + r.bottom / 2); Sleep(30); Pump();
+}
+/* Cursor travel in pixels while the pad is held for ms. */
+static POINT Travel(WORD b, double lx, double ly, int ms)
+{
+    POINT a, z; Centre(); GetCursorPos(&a);
+    XINPUT_GAMEPAD p = { b, 0, 0, (SHORT)(lx * 32767), (SHORT)(ly * 32767), 0, 0 };
+    SetPad(&p); Sleep(ms); ZeroMemory(&p, sizeof p); SetPad(&p); Sleep(20); Pump();
+    GetCursorPos(&z); z.x -= a.x; z.y -= a.y; return z;
+}
+
+static void TestVehicle(double kW, double kD)
+{
+    static const struct { DWORD tag; const char *n; } v[] = {
+        { 0x65636172, "car" }, { 0x65746e6b, "tank" }, { 0x6e746e6b, "tank 2" },
+        { 0x65736870, "ship" }, { 0x6568656c, "helicopter" }, { 0x65706c6e, "plane" } };
+    char name[96];
+    for (size_t i = 0; i < sizeof v / sizeof *v; i++) {
+        Focus(v[i].tag); Pad(0, 0, 255, 0, 0, 0, 0); Run(60, 0.3);
+        snprintf(name, sizeof name, "%s: RT = accelerate, does not fire", v[i].n);
+        Check(name, Near(acc[FWD], kW, 0.08) && acc[BACK] == 0 && !*(int *)(V + RVA_BTN), "%.3f (want %.3f)", acc[FWD], kW);
+    }
+    Focus(0x65636172);
+    Pad(0, 255, 0, 0, 0, 0, 0); Run(60, 0.5);
+    Check("car: LT = brake, no zoom", Near(acc[BACK], kW, 0.06) && acc[FWD] == 0 && !*(int *)(V + RVA_BTN), "%.3f (want %.3f)", acc[BACK], kW);
+    Pad(0, 0, 143, 0, 0, 0, 0); Run(60, 0.5);
+    Check("car: half trigger = half throttle", Near(acc[FWD], kW / 2, 0.05), "%.3f (want %.3f)", acc[FWD], kW / 2);
+    Pad(0, 0, 0, 0, 1, 0, 0); Run(60, 0.5);
+    Check("car: stick forward does nothing", acc[FWD] == 0 && acc[BACK] == 0, "%.3f (want %.0f)", acc[FWD], 0);
+    Pad(0, 0, 255, 1, 0, 0, 0); Run(60, 0.5);
+    Check("car: steer right on full throttle", Near(acc[SR], kD, 0.05) && Near(acc[FWD], kW, 0.06), "steer=%.3f gas=%.3f", acc[SR], acc[FWD]);
+    Pad(XINPUT_GAMEPAD_RIGHT_SHOULDER, 0, 0, 0, 0, 0, 0); Poll(0.016f);
+    Check("car: RB = fire", (*(int *)(V + RVA_BTN) & 3) == 1, "bits=%.0f (want %.0f)", *(int *)(V + RVA_BTN), 1);
+
+    Pad(0, 0, 255, 0, 0, 0, 0); Focus(0x706c6179); Poll(0.016f);
+    Check("getting out with RT held does not shoot", !*(int *)(V + RVA_BTN), "bits=%.0f (want %.0f)", *(int *)(V + RVA_BTN), 0);
+    Pad(0, 0, 0, 0, 0, 0, 0); Pad(0, 0, 255, 0, 0, 0, 0); Poll(0.016f);
+    Check("on foot: RT fires again", (*(int *)(V + RVA_BTN) & 3) == 1, "bits=%.0f (want %.0f)", *(int *)(V + RVA_BTN), 1);
+    Focus(0x6576756c); Pad(0, 0, 0, 0, 0, 0, 0); Pad(0, 0, 255, 0, 0, 0, 0); Poll(0.016f);
+    Check("mounted gun: RT fires", (*(int *)(V + RVA_BTN) & 3) == 1, "bits=%.0f (want %.0f)", *(int *)(V + RVA_BTN), 1);
+    Pad(0, 0, 0, 0, 0, 0, 0); Focus(0); Poll(0.016f);
+}
+
+/* A real key press, as Windows sees it. */
+static void Key(int vk, int down)
+{
+    INPUT in = { 0 };
+    in.type = INPUT_KEYBOARD; in.ki.wVk = (WORD)vk; in.ki.wScan = (WORD)MapVirtualKeyA(vk, MAPVK_VK_TO_VSC);
+    in.ki.dwFlags = (down ? 0 : KEYEVENTF_KEYUP) | (vk >= VK_PRIOR && vk <= VK_DOWN ? KEYEVENTF_EXTENDEDKEY : 0);
+    SendInput(1, &in, sizeof in); Sleep(20);
+}
+
+/* The game missed a key release: walking or spinning by itself. */
+static void TestStale(void)
+{
+    static const struct { int vk, id, i; const char *n; } k[] = {
+        { VK_RIGHT, 4, TR, "Right Arrow (camera spins)" }, { 'A', 0x28, SL, "A (walks left)" } };
+    char name[96];
+    for (int j = 0; j < 2; j++) {
+        BYTE ks[256]; float before = 0;
+        Pump(); GetKeyboardState(ks); ks[k[j].vk] |= 0x80; SetKeyboardState(ks);
+        KeyState(k[j].id, 2);
+        for (int i = 0; i < 5; i++) { Poll(0.016f); before += KeyState(k[j].id, 2); Sleep(10); }
+        for (int i = 0; i < 25; i++) { Poll(0.016f); Sleep(16); }
+        Run(60, 0.3);
+        snprintf(name, sizeof name, "stuck %s stops", k[j].n);
+        Check(name, before > 0 && acc[k[j].i] == 0, "before=%.4f after=%.4f", before, acc[k[j].i]);
+        Key(k[j].vk, 1); Run(60, 0.6); double held = acc[k[j].i]; Run(60, 0.3);
+        snprintf(name, sizeof name, "really holding %s keeps working", k[j].n);
+        Check(name, held > 0 && Near(acc[k[j].i], held, held * 0.1), "%.4f then %.4f", held, acc[k[j].i]);
+        Key(k[j].vk, 0); Pump();
+    }
+}
+
+static void TestMenu(void)
+{
+    POINT was, d, e; RECT r; GetCursorPos(&was); GetClientRect(g_wnd, &r);
+    d = Travel(0, 1, 0, 200);
+    Check("in game: stick does not move the cursor", !d.x && !d.y, "%.0f,%.0f", d.x, d.y);
+    Disable(1); Sleep(40);              /* what the game does when a menu opens */
+
+    d = Travel(0, 1, 0, 300);
+    Check("menu: stick right moves cursor right", Near(d.x, r.bottom * 0.3, r.bottom * 0.08) && !d.y, "%.0f px (want about %.0f)", d.x, r.bottom * 0.3);
+    d = Travel(0, 0, 1, 300);
+    Check("menu: stick up moves cursor up", d.y < -20 && !d.x, "%.0f,%.0f", d.x, d.y);
+    d = Travel(XINPUT_GAMEPAD_DPAD_DOWN, 0, 0, 300); e = Travel(XINPUT_GAMEPAD_DPAD_LEFT, 0, 0, 300);
+    Check("menu: D-pad down / left", d.y > 10 && !d.x && e.x < -10 && !e.y, "down=%.0f left=%.0f", d.y, e.x);
+    d = Travel(0, 1, 0, 1500);
+    Check("menu: cursor stops at the window edge", d.x > 0 && d.x <= r.right / 2, "%.0f (max %.0f)", d.x, r.right / 2);
+
+    static const struct { WORD b; int down, up, vk; const char *n; } k[] = {
+        { XINPUT_GAMEPAD_A, WM_LBUTTONDOWN, WM_LBUTTONUP, 0, "menu: A = left click, no jump" },
+        { XINPUT_GAMEPAD_X, WM_RBUTTONDOWN, WM_RBUTTONUP, 0, "menu: X = right click" },
+        { XINPUT_GAMEPAD_B, 0, 0, VK_ESCAPE, "menu: B = Esc, no crouch" } };
+    for (int i = 0; i < 3; i++) {
+        Centre(); POINT c; GetCursorPos(&c);
+        if (WindowFromPoint(c) != g_wnd) { printf("SKIP  %s: another window covers the test window\n", k[i].n); continue; }
+        ZeroMemory(g_msg, sizeof g_msg); ZeroMemory(g_down, sizeof g_down); ZeroMemory(g_up, sizeof g_up);
+        Pad(k[i].b, 0, 0, 0, 0, 0, 0); Pump(); Pad(0, 0, 0, 0, 0, 0, 0); Pump();
+        int keys = 0; for (int j = 0; j < 256; j++) keys += g_down[j];
+        int dn = k[i].vk ? g_down[k[i].vk] : g_msg[k[i].down - 0x200], up = k[i].vk ? g_up[k[i].vk] : g_msg[k[i].up - 0x200];
+        Check(k[i].n, dn == 1 && up == 1 && keys == (k[i].vk != 0), "down=%.0f up=%.0f", dn, up);
+    }
+    Centre(); g_wheel = 0;
+    Pad(XINPUT_GAMEPAD_LEFT_SHOULDER, 0, 0, 0, 0, 0, 0); Pump(); Pad(0, 0, 0, 0, 0, 0, 0); Pump();
+    Check("menu: LB scrolls down one step", g_wheel == -WHEEL_DELTA, "%.0f (want %.0f)", g_wheel, -WHEEL_DELTA);
+
+    /* A click closes the menu while A is still down. */
+    Centre(); ZeroMemory(g_msg, sizeof g_msg); ZeroMemory(g_down, sizeof g_down);
+    Pad(XINPUT_GAMEPAD_A, 0, 0, 0, 0, 0, 0); Pump(); Enable(1); Sleep(60); Pump();
+    Check("A that closes a menu does not jump", !g_down[VK_SPACE], "space=%.0f (want %.0f)", g_down[VK_SPACE], 0);
+    printf("      Windows thinks the left button is %s while the game holds the mouse\n", GetAsyncKeyState(VK_LBUTTON) & 0x8000 ? "DOWN" : "up");
+    Pad(0, 0, 0, 0, 0, 0, 0); Pad(XINPUT_GAMEPAD_A, 0, 0, 0, 0, 0, 0); Pump();
+    Check("next press of A jumps", g_down[VK_SPACE] == 1, "space=%.0f (want %.0f)", g_down[VK_SPACE], 1);
+    Pad(0, 0, 0, 0, 0, 0, 0); Pump();
+    Disable(1); Sleep(60); Pump();
+    Check("next menu opens with the button released", !(GetAsyncKeyState(VK_LBUTTON) & 0x8000), "%.0f (want %.0f)", GetAsyncKeyState(VK_LBUTTON) & 0x8000, 0);
+    ZeroMemory(g_msg, sizeof g_msg); Centre();
+    Pad(XINPUT_GAMEPAD_A, 0, 0, 0, 0, 0, 0); Pump(); Pad(0, 0, 0, 0, 0, 0, 0); Pump();
+    Check("and A clicks once there", g_msg[WM_LBUTTONDOWN - 0x200] == 1 && g_msg[WM_LBUTTONUP - 0x200] == 1, "down=%.0f up=%.0f", g_msg[WM_LBUTTONDOWN - 0x200], g_msg[WM_LBUTTONUP - 0x200]);
+    Enable(1); Sleep(40);
+    SetCursorPos(was.x, was.y);
+}
+
+static LONG CALLBACK Crash(EXCEPTION_POINTERS *e)
+{
+    if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
+    DWORD *sp = (DWORD *)e->ContextRecord->Esp;
+    printf("CRASH eip=%08lx (vital base %p) addr=%08lx stack:", e->ContextRecord->Eip, (void *)V, (DWORD)e->ExceptionRecord->ExceptionInformation[1]);
+    for (int i = 0; i < 24; i++) printf(" %08lx", sp[i]);
+    puts("");
+    ExitProcess(9);
+}
+
+int main(int argc, char **argv)
+{
+    AddVectoredExceptionHandler(1, Crash);
+    char ini[MAX_PATH], name[96];
+    if (argc < 2 || !SetCurrentDirectoryA(argv[1])) return 2;
+    setvbuf(stdout, NULL, _IONBF, 0);
+    SetDllDirectoryA(argv[1]);
+    timeBeginPeriod(1);
+    HMODULE px = LoadLibraryA("DINPUT.dll");
+    SetPad = px ? (void *)GetProcAddress(px, "TestSetPad") : NULL;
+    Connect = px ? (void *)GetProcAddress(px, "TestConnect") : NULL;
+    RealMouse = px ? (void *)GetProcAddress(px, "TestRealMouse") : NULL;
+    if (!SetPad || !RealMouse) { printf("test proxy not loaded (%lu)\n", GetLastError()); return 2; }
+    V = (BYTE *)LoadLibraryA("vital.dll");
+    if (!V) { printf("vital.dll not loaded (%lu)\n", GetLastError()); return 2; }
+    char where[MAX_PATH]; GetModuleFileNameA(px, where, MAX_PATH); printf("proxy: %s\n", where);
+    KeyState = (void *)GetProcAddress((HMODULE)V, "?kmGetKeyState@@YAMHH@Z");
+    Enable = (void *)GetProcAddress((HMODULE)V, "kmEnable");
+    Disable = (void *)GetProcAddress((HMODULE)V, "kmDisable");
+
+    WNDCLASSA wc = { 0 }; wc.lpfnWndProc = Proc; wc.lpszClassName = "bpctest"; wc.hInstance = GetModuleHandleA(NULL);
+    RegisterClassA(&wc);
+    g_wnd = CreateWindowA("bpctest", "Controller mod test", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 100, 640, 480, NULL, NULL, wc.hInstance, NULL);
+    SetForegroundWindow(g_wnd); SetActiveWindow(g_wnd); Pump(); Sleep(200); Pump();
+    /* Windows may refuse focus to a program started in the background. */
+    if (GetForegroundWindow() != g_wnd) { ShowWindow(g_wnd, SW_MINIMIZE); Pump(); Sleep(200); ShowWindow(g_wnd, SW_RESTORE); SetForegroundWindow(g_wnd); }
+    SetWindowTextA(g_wnd, "CLICK HERE to start the test");
+    for (int i = 0; i < 200 && GetForegroundWindow() != g_wnd; i++) { Pump(); Sleep(100); }
+    SetActiveWindow(g_wnd); Pump(); Sleep(200); Pump();
+    int fg = GetForegroundWindow() == g_wnd;
+    printf("window has focus: %s\n", fg ? "yes" : "NO");
+    if (!fg) { puts("cannot test without focus"); return 3; }
+
+    GetFullPathNameA("GAME.INI", MAX_PATH, ini, NULL);
+    ((void (*)(void))(V + 0x55880))();  /* the engine's list allocator, normally set up at startup */
+    Init(ini);
+    Enable(2);                          /* mouse on, as during gameplay */
+    Pad(0, 0, 0, 0, 0, 0, 0); Sleep(300);
+
+    Run(60, 0.7);
+    printf("      idle detail:"); for (int i = 0; i < NID; i++) printf(" %x=%.3f", ids[i], acc[i]); puts("");
+    double sum = 0; for (int i = 0; i < NID; i++) sum += fabs(acc[i]);
+    Check("idle pad produces nothing", sum == 0, "sum=%.4f (want %.0f)", sum, 0);
+
+    /* Reference: what a real held key gives the engine. */
+    Key('W', 1); Key('D', 1);
+    Run(60, 0.7);
+    double kW = acc[FWD], kD = acc[SR];
+    Key('W', 0); Key('D', 0); Pump();
+    printf("      keyboard reference: W=%.3f D=%.3f per second\n", kW, kD);
+
+    static const double fpss[] = { 25, 60, 144, 300 };
+    for (int i = 0; i < 4; i++) {
+        Pad(0, 0, 0, 0, 1, 0, 0); Run(fpss[i], 0.6);
+        snprintf(name, sizeof name, "stick forward = W key at %.0f fps", fpss[i]);
+        Check(name, Near(acc[FWD], kW, 0.06) && acc[BACK] == 0, "%.3f (want %.3f)", acc[FWD], kW);
+    }
+    Pad(0, 0, 0, 1, 0, 0, 0); Run(60, 0.7);
+    Check("stick right = D key, no turning", Near(acc[SR], kD, 0.05) && acc[SL] == 0 && acc[TR] == 0, "%.3f (want %.3f)", acc[SR], kD);
+    Pad(0, 0, 0, -1, 0, 0, 0); Run(60, 0.7);
+    Check("stick left = strafe left", Near(acc[SL], kD, 0.05) && acc[SR] == 0, "%.3f (want %.3f)", acc[SL], kD);
+    Pad(0, 0, 0, 0, -1, 0, 0); Run(60, 0.7);
+    Check("stick back = move backward", Near(acc[BACK], kW, 0.06) && acc[FWD] == 0, "%.3f (want %.3f)", acc[BACK], kW);
+    Pad(0, 0, 0, 0, 0.605, 0, 0); Run(60, 0.7);
+    Check("half stick = half speed", Near(acc[FWD], 0.5 * kW, 0.05), "%.3f (want %.3f)", acc[FWD], 0.5 * kW);
+    Enable(4);
+    Pad(0, 0, 0, 0, 1, 0, 0); Run(60, 0.7);
+    Check("forward still forward with Invert Mouse", Near(acc[FWD], kW, 0.08) && acc[BACK] == 0, "%.3f (want %.3f)", acc[FWD], kW);
+    Disable(4);
+
+    double look[2];
+    for (int i = 0; i < 2; i++) { Pad(0, 0, 0, 0, 0, 1, 0); Run(i ? 144 : 30, 0.6); look[i] = acc[MXN] + acc[MXP]; }
+    Check("look speed equal at 30 and 144 fps", look[0] > 0 && Near(look[1] / look[0], 1, 0.06), "%.4f vs %.4f", look[0], look[1]);
+    int xpos = acc[MXP] > acc[MXN];
+    Pad(0, 0, 0, 0, 0, -1, 0); Run(60, 0.5);
+    Check("look left is opposite of look right", (acc[MXN] > acc[MXP]) == xpos && acc[MXN] + acc[MXP] > 0, "%.4f %.4f", acc[MXN], acc[MXP]);
+    Pad(0, 0, 0, 0, 0, 0, 1); Run(60, 0.5);
+    Check("look up moves Y only", acc[MYN] + acc[MYP] > 0 && acc[MXN] + acc[MXP] == 0, "%.4f %.4f", acc[MYN], acc[MYP]);
+
+    Pad(0, 0, 255, 0, 0, 0, 0); Poll(0.016f);
+    Check("RT = left mouse button", (*(int *)(V + RVA_BTN) & 3) == 1, "bits=%.0f (want %.0f)", *(int *)(V + RVA_BTN), 1);
+    Pad(0, 255, 0, 0, 0, 0, 0); Poll(0.016f);
+    Check("LT = right mouse button", (*(int *)(V + RVA_BTN) & 3) == 2, "bits=%.0f (want %.0f)", *(int *)(V + RVA_BTN), 2);
+    Pad(0, 0, 0, 0, 0, 0, 0); Poll(0.016f);
+    Check("triggers release", *(int *)(V + RVA_BTN) == 0, "bits=%.0f (want %.0f)", *(int *)(V + RVA_BTN), 0);
+
+    static const struct { WORD b; int vk; const char *n; } keys[] = {
+        { XINPUT_GAMEPAD_A, VK_SPACE, "A = Space" }, { XINPUT_GAMEPAD_B, 'C', "B = C" },
+        { XINPUT_GAMEPAD_X, 'R', "X = R" }, { XINPUT_GAMEPAD_Y, VK_RETURN, "Y = Enter" },
+        { XINPUT_GAMEPAD_BACK, 'O', "Back = O" }, { XINPUT_GAMEPAD_START, VK_ESCAPE, "Start = Esc" },
+        { XINPUT_GAMEPAD_LEFT_THUMB, VK_SHIFT, "L3 = Shift" }, { XINPUT_GAMEPAD_RIGHT_THUMB, 'F', "R3 = F" },
+        { XINPUT_GAMEPAD_DPAD_UP, 'I', "D-pad up = I" }, { XINPUT_GAMEPAD_DPAD_DOWN, 'M', "D-pad down = M" },
+        { XINPUT_GAMEPAD_DPAD_LEFT, VK_F7, "D-pad left = F7" }, { XINPUT_GAMEPAD_DPAD_RIGHT, VK_F8, "D-pad right = F8" },
+    };
+    for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) {
+        if (!RegisterHotKey(NULL, 1, 0, keys[i].vk)) { printf("SKIP  %s: another program owns this key as a global hotkey\n", keys[i].n); continue; }
+        UnregisterHotKey(NULL, 1);
+        ZeroMemory(g_down, sizeof g_down); ZeroMemory(g_up, sizeof g_up);
+        Pad(keys[i].b, 0, 0, 0, 0, 0, 0); Pump();
+        BYTE s[256]; GetKeyboardState(s);
+        int held = s[keys[i].vk] >> 7;
+        Pad(0, 0, 0, 0, 0, 0, 0); Pump();
+        int total = 0; for (int k = 0; k < 256; k++) total += g_down[k];
+        Check(keys[i].n, held && g_down[keys[i].vk] == 1 && g_up[keys[i].vk] == 1 && total == 1, "down=%.0f up=%.0f", g_down[keys[i].vk], g_up[keys[i].vk]);
+    }
+
+    TestVehicle(kW, kD);
+    TestStale();
+    TestMenu();
+
+    Pad(XINPUT_GAMEPAD_A, 0, 255, 0, 1, 0, 0); Pump(); g_up[VK_SPACE] = 0;
+    Connect(0); Sleep(60); Pump(); Run(60, 0.3);
+    Check("unplugging releases everything", g_up[VK_SPACE] == 1 && acc[FWD] == 0 && !*(int *)(V + RVA_BTN), "up=%.0f fwd=%.3f", g_up[VK_SPACE], acc[FWD]);
+    Connect(1); Pad(0, 0, 0, 0, 0, 0, 0); Sleep(2100);
+
+    Pad(XINPUT_GAMEPAD_A, 0, 255, 0, 1, 0, 0); Pump(); g_up[VK_SPACE] = 0;
+    HWND prev = GetWindow(g_wnd, GW_HWNDNEXT);
+    while (prev && !IsWindowVisible(prev)) prev = GetWindow(prev, GW_HWNDNEXT);
+    SetForegroundWindow(prev ? prev : GetDesktopWindow()); Sleep(80);
+    int away = GetForegroundWindow() != g_wnd;
+    Poll(0.016f);
+    Check("losing focus releases Space in Windows", away && !(GetAsyncKeyState(VK_SPACE) & 0x8000), "away=%.0f %.0f", away, 0);
+    Pad(0, 0, 0, 0, 0, 0, 0);
+    printf("\n%d failure(s)\n", g_fail);
+    ExitProcess(g_fail ? 1 : 0);
+}

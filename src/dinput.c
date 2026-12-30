@@ -1,0 +1,874 @@
+/*
+ * Boiling Point: Road to Hell - Xbox controller mod
+ *
+ * A proxy DINPUT.dll. The engine (vital.dll) imports exactly one function from
+ * DINPUT.dll, DirectInputCreateA, so a DLL with that name in the game folder is
+ * loaded instead of the Windows one. It forwards to the real DLL and adds:
+ *
+ *   - right stick, triggers, bumpers -> merged into the DirectInput mouse state
+ *   - left stick                     -> a virtual DirectInput joystick, read by
+ *                                       the engine's own (dormant) joystick code
+ *   - all other buttons              -> key presses through SendInput
+ *
+ * What the controller does depends on what the engine is doing (see "game mode"):
+ * on foot, in a vehicle (triggers are throttle and brake) or in a menu (stick and
+ * D-pad move the Windows cursor, which is what the game's menus use).
+ *
+ * No game file is modified.
+ */
+#define WIN32_LEAN_AND_MEAN
+#define COBJMACROS
+#define DIRECTINPUT_VERSION 0x0700
+#include <windows.h>
+#include <dinput.h>
+#include <xinput.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <stdlib.h>
+
+/* ---- configuration ----------------------------------------------------- */
+
+enum { ACT_NONE, ACT_KEY, ACT_MOUSE, ACT_WHEEL };
+typedef struct { int type, code; } Action;
+
+enum { B_A, B_B, B_X, B_Y, B_LB, B_RB, B_LT, B_RT, B_BACK, B_START, B_L3, B_R3,
+       B_UP, B_DOWN, B_LEFT, B_RIGHT, B_COUNT };
+
+enum { MODE_FOOT, MODE_VEHICLE, MODE_MENU, MODE_COUNT };
+static const char *const kModeName[MODE_COUNT] = { "on foot", "vehicle", "menu" };
+static const char *const kSection[MODE_COUNT] = { "Buttons", "Vehicle", "Menu" };
+
+/* Defaults per mode. NULL = same as [Buttons]. */
+static const struct { const char *name, *def[MODE_COUNT]; WORD mask; } kButtons[B_COUNT] = {
+    { "A", { "SPACE", NULL, "MOUSE1" }, XINPUT_GAMEPAD_A },
+    { "B", { "C", NULL, "ESC" }, XINPUT_GAMEPAD_B },
+    { "X", { "R", NULL, "MOUSE2" }, XINPUT_GAMEPAD_X },
+    { "Y", { "ENTER", NULL, "ENTER" }, XINPUT_GAMEPAD_Y },
+    { "LB", { "WHEELDOWN", "MOUSE2", "WHEELDOWN" }, XINPUT_GAMEPAD_LEFT_SHOULDER },
+    { "RB", { "WHEELUP", "MOUSE1", "WHEELUP" }, XINPUT_GAMEPAD_RIGHT_SHOULDER },
+    { "LT", { "MOUSE2", "NONE", "NONE" }, 0 },
+    { "RT", { "MOUSE1", "NONE", "NONE" }, 0 },
+    { "Back", { "O", NULL, "O" }, XINPUT_GAMEPAD_BACK },
+    { "Start", { "ESC", NULL, "ESC" }, XINPUT_GAMEPAD_START },
+    { "L3", { "SHIFT", NULL, "NONE" }, XINPUT_GAMEPAD_LEFT_THUMB },
+    { "R3", { "F", NULL, "NONE" }, XINPUT_GAMEPAD_RIGHT_THUMB },
+    { "DpadUp", { "I", NULL, "NONE" }, XINPUT_GAMEPAD_DPAD_UP },
+    { "DpadDown", { "M", NULL, "NONE" }, XINPUT_GAMEPAD_DPAD_DOWN },
+    { "DpadLeft", { "F7", NULL, "NONE" }, XINPUT_GAMEPAD_DPAD_LEFT },
+    { "DpadRight", { "F8", NULL, "NONE" }, XINPUT_GAMEPAD_DPAD_RIGHT },
+};
+
+typedef struct {
+    int enabled, analogMove, invertY, log, menuCursor, vehicleTriggers;
+    float lookX, lookY, lookCurve, dzLeft, dzRight, trigger, moveCurve, strafeScale;
+    float cursorSpeed, dpadSpeed, dzTrigger;
+    Action map[MODE_COUNT][B_COUNT];
+} Config;
+
+static Config g_cfg;                    /* guarded by g_lock */
+static CRITICAL_SECTION g_lock;
+static char g_iniPath[MAX_PATH], g_logPath[MAX_PATH];
+static FILETIME g_iniTime;
+
+static void Log(const char *fmt, ...)
+{
+    if (!g_cfg.log) return;
+    FILE *f = fopen(g_logPath, "a");
+    if (!f) return;
+    SYSTEMTIME t; GetLocalTime(&t);
+    fprintf(f, "%02d:%02d:%02d.%03d ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+    va_list a; va_start(a, fmt); vfprintf(f, fmt, a); va_end(a);
+    fputc('\n', f);
+    fclose(f);
+}
+
+static Action ParseAction(const char *s)
+{
+    static const struct { const char *n; int type, code; } names[] = {
+        { "NONE", ACT_NONE, 0 },
+        { "MOUSE1", ACT_MOUSE, 0 }, { "MOUSE2", ACT_MOUSE, 1 }, { "MOUSE3", ACT_MOUSE, 2 },
+        { "WHEELUP", ACT_WHEEL, 1 }, { "WHEELDOWN", ACT_WHEEL, -1 },
+        { "SPACE", ACT_KEY, VK_SPACE }, { "ENTER", ACT_KEY, VK_RETURN },
+        { "ESC", ACT_KEY, VK_ESCAPE }, { "TAB", ACT_KEY, VK_TAB },
+        { "SHIFT", ACT_KEY, VK_SHIFT }, { "CTRL", ACT_KEY, VK_CONTROL },
+        { "ALT", ACT_KEY, VK_MENU }, { "BACKSPACE", ACT_KEY, VK_BACK },
+        { "UP", ACT_KEY, VK_UP }, { "DOWN", ACT_KEY, VK_DOWN },
+        { "LEFT", ACT_KEY, VK_LEFT }, { "RIGHT", ACT_KEY, VK_RIGHT },
+        { "PAGEUP", ACT_KEY, VK_PRIOR }, { "PAGEDOWN", ACT_KEY, VK_NEXT },
+        { "HOME", ACT_KEY, VK_HOME }, { "END", ACT_KEY, VK_END },
+        { "INSERT", ACT_KEY, VK_INSERT }, { "DELETE", ACT_KEY, VK_DELETE },
+        { "PAUSE", ACT_KEY, VK_PAUSE },
+        { "NUMPLUS", ACT_KEY, VK_ADD }, { "NUMMINUS", ACT_KEY, VK_SUBTRACT },
+    };
+    Action a = { ACT_NONE, 0 };
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+        if (!lstrcmpiA(s, names[i].n)) { a.type = names[i].type; a.code = names[i].code; return a; }
+    if (s[0] && !s[1]) {
+        char c = s[0];
+        if (c >= 'a' && c <= 'z') c -= 32;
+        if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) { a.type = ACT_KEY; a.code = c; }
+    } else if ((s[0] == 'F' || s[0] == 'f') && atoi(s + 1) >= 1 && atoi(s + 1) <= 12) {
+        a.type = ACT_KEY; a.code = VK_F1 + atoi(s + 1) - 1;
+    }
+    if (a.type == ACT_NONE && s[0]) Log("config: unknown action '%s' ignored", s);
+    return a;
+}
+
+/* Reads "key=value ; comment". */
+static void IniStr(const char *sec, const char *key, const char *def, char *out, int n)
+{
+    GetPrivateProfileStringA(sec, key, def, out, n, g_iniPath);
+    char *c = strchr(out, ';');
+    if (c) *c = 0;
+    for (int i = lstrlenA(out) - 1; i >= 0 && (out[i] == ' ' || out[i] == '\t'); i--) out[i] = 0;
+}
+
+static float IniF(const char *key, float def, float lo, float hi)
+{
+    char b[64], d[32];
+    snprintf(d, sizeof d, "%g", def);
+    IniStr("Controller", key, d, b, sizeof b);
+    char *end;
+    float v = strtof(b, &end);
+    if (end == b || !(v == v)) v = def;
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+static void LoadConfig(void)
+{
+    Config c;
+    c.enabled     = IniF("Enabled", 1, 0, 1) != 0;
+    c.log         = (int)IniF("Log", 1, 0, 2);
+    c.analogMove  = IniF("AnalogMovement", 1, 0, 1) != 0;
+    c.lookX       = IniF("LookSpeedX", 900, 0, 20000);
+    c.lookY       = IniF("LookSpeedY", 600, 0, 20000);
+    c.lookCurve   = IniF("LookCurve", 1.8f, 0.5f, 5);
+    c.moveCurve   = IniF("MoveCurve", 1.0f, 0.5f, 5);
+    c.strafeScale = IniF("StrafeScale", 0.7f, 0, 2);
+    c.invertY     = IniF("InvertLookY", 0, 0, 1) != 0;
+    c.dzLeft      = IniF("LeftDeadzone", 0.24f, 0, 0.9f);
+    c.dzRight     = IniF("RightDeadzone", 0.20f, 0, 0.9f);
+    c.trigger     = IniF("TriggerThreshold", 0.25f, 0.02f, 1);
+    c.menuCursor  = IniF("MenuCursor", 1, 0, 1) != 0;
+    c.cursorSpeed = IniF("CursorSpeed", 1.0f, 0, 10);
+    c.dpadSpeed   = IniF("CursorSpeedDpad", 0.35f, 0, 10);
+    c.vehicleTriggers = IniF("VehicleTriggers", 1, 0, 1) != 0;
+    c.dzTrigger   = IniF("ThrottleDeadzone", 0.12f, 0, 0.9f);
+    g_cfg.log = c.log;
+    for (int i = 0; i < B_COUNT; i++)
+        for (int m = 0; m < MODE_COUNT; m++) {
+            char b[64];
+            const char *def = kButtons[i].def[m];
+            IniStr(kSection[m], kButtons[i].name, def ? def : "", b, sizeof b);
+            if (!def && !b[0]) c.map[m][i] = c.map[MODE_FOOT][i];
+            else c.map[m][i] = ParseAction(b);
+        }
+    EnterCriticalSection(&g_lock);
+    g_cfg = c;
+    LeaveCriticalSection(&g_lock);
+}
+
+static BOOL IniChanged(void)
+{
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    if (!GetFileAttributesExA(g_iniPath, GetFileExInfoStandard, &d)) return FALSE;
+    if (!CompareFileTime(&d.ftLastWriteTime, &g_iniTime)) return FALSE;
+    g_iniTime = d.ftLastWriteTime;
+    return TRUE;
+}
+
+/* ---- game mode ----------------------------------------------------------- */
+
+typedef void (__cdecl *kmEnable_t)(DWORD);
+typedef int  (__cdecl *kmGetFlag_t)(DWORD);
+typedef int  (__cdecl *clGetFocus_t)(int);
+static kmEnable_t g_kmEnable;
+static kmGetFlag_t g_kmGetFlag;
+static clGetFocus_t g_clGetFocus;
+static BYTE **g_clEnt;                  /* cl_ent[id], the engine's entity table */
+#define KM_INPUT       0x01             /* game input on; every menu switches it off */
+#define KM_INVERTMOUSE 0x04
+#define KM_JOYSTICK    0x80
+#define KM_JOY_X_STRAFE 0x100           /* X axis strafes instead of turning */
+#define KM_JOY_Y_MOVE  0x200            /* Y axis walks instead of looking   */
+#define FOCUS_INPUT 4                   /* clGetFocus slot: entity that gets the input */
+#define ENT_TYPE 8                      /* offset of the four-letter entity type */
+#define TAG(a, b, c, d) ((DWORD)(a) << 24 | (DWORD)(b) << 16 | (DWORD)(c) << 8 | (DWORD)(d))
+
+static volatile LONG g_inVehicle;
+
+static void FindEngine(void)
+{
+    HMODULE v = GetModuleHandleA("vital.dll");
+    if (!v) { Log("vital.dll not found"); return; }
+    g_kmEnable   = (kmEnable_t)(void *)GetProcAddress(v, "kmEnable");
+    g_clGetFocus = (clGetFocus_t)(void *)GetProcAddress(v, "clGetFocus");
+    g_clEnt      = (BYTE **)(void *)GetProcAddress(v, "?cl_ent@@3PAPAVt_entity@@A");
+    g_kmGetFlag  = (kmGetFlag_t)(void *)GetProcAddress(v, "kmGetFlag");
+    if (!g_kmGetFlag) Log("kmGetFlag not found, no menu mode");
+    if (!g_clGetFocus || !g_clEnt) Log("clGetFocus or cl_ent not found, no vehicle mode");
+}
+
+/* Game thread only: entities can disappear while another thread looks at them.
+ * Mounted guns ('evul', 'esam') are left out, they have nothing to drive. */
+static void UpdateVehicle(void)
+{
+    LONG in = 0;
+    if (g_clGetFocus && g_clEnt) {
+        int id = g_clGetFocus(FOCUS_INPUT);
+        const BYTE *e = id > 0 ? g_clEnt[id] : NULL;
+        if (e) switch (*(const DWORD *)(e + ENT_TYPE)) {
+            case TAG('e','c','a','r'): case TAG('e','t','n','k'): case TAG('n','t','n','k'):
+            case TAG('e','s','h','p'): case TAG('e','h','e','l'): case TAG('e','p','l','n'):
+                in = 1;
+        }
+    }
+    g_inVehicle = in;
+}
+
+static int GameMode(const Config *c)
+{
+    if (c->menuCursor && g_kmGetFlag && !g_kmGetFlag(KM_INPUT)) return MODE_MENU;
+    return c->vehicleTriggers && g_inVehicle ? MODE_VEHICLE : MODE_FOOT;
+}
+
+/* ---- controller thread ------------------------------------------------- */
+
+typedef DWORD (WINAPI *XInputGetState_t)(DWORD, XINPUT_STATE *);
+static XInputGetState_t g_xinput;
+
+/* Results the game thread consumes; guarded by g_lock. */
+static struct { float mx, my, lx, ly; int mouse; int wheel; } g_pad;
+
+static BYTE g_keyDown[256];
+
+static void SendKey(int vk, BOOL down)
+{
+    INPUT in;
+    ZeroMemory(&in, sizeof in);
+    in.type = INPUT_KEYBOARD;
+    in.ki.wVk = (WORD)vk;
+    in.ki.wScan = (WORD)MapVirtualKeyA(vk, MAPVK_VK_TO_VSC);
+    if (!down) in.ki.dwFlags |= KEYEVENTF_KEYUP;
+    if ((vk >= VK_PRIOR && vk <= VK_DOWN) || vk == VK_INSERT || vk == VK_DELETE)
+        in.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
+    SendInput(1, &in, sizeof in);
+}
+
+static void ApplyKeys(const BYTE *want)
+{
+    for (int vk = 1; vk < 256; vk++)
+        if (want[vk] != g_keyDown[vk]) {
+            g_keyDown[vk] = want[vk];
+            SendKey(vk, want[vk]);
+        }
+}
+
+static int g_click;                     /* mouse buttons held through Windows */
+static int g_stuck;                     /* released, but perhaps not seen by Windows */
+
+static void SendMouse(DWORD flags, int data)
+{
+    INPUT in;
+    ZeroMemory(&in, sizeof in);
+    in.type = INPUT_MOUSE;
+    in.mi.dwFlags = flags;
+    in.mi.mouseData = (DWORD)data;
+    SendInput(1, &in, sizeof in);
+}
+
+static void ApplyClicks(int want)
+{
+    static const DWORD down[] = { MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_MIDDLEDOWN };
+    static const DWORD up[] = { MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_MIDDLEUP };
+    for (int i = 0; i < 3; i++)
+        if ((want ^ g_click) & (1 << i)) SendMouse(want & (1 << i) ? down[i] : up[i], 0);
+    g_stuck = (g_stuck | g_click) & ~want;
+    g_click = want;
+}
+
+/* When a click closes a menu, the game takes the mouse exclusively at once and
+ * DirectInput swallows our button release: Windows keeps thinking the button is
+ * down. Repeat the release when the mouse is free again. */
+static void FreeStuck(void)
+{
+    static const int vk[] = { VK_LBUTTON, VK_RBUTTON, VK_MBUTTON };
+    static const DWORD up[] = { MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_MIDDLEUP };
+    for (int i = 0; i < 3; i++) {
+        if (!(g_stuck & (1 << i))) continue;
+        if (GetAsyncKeyState(vk[i]) & 0x8000) SendMouse(up[i], 0);
+        else g_stuck &= ~(1 << i);
+    }
+}
+
+/* Moves the Windows cursor; vx, vy in window heights per second. Stays inside the
+ * game window, so A can never click another program. */
+static BOOL MoveCursor(float vx, float vy, float dt)
+{
+    static float fx, fy;
+    RECT r;
+    POINT p, o = { 0, 0 };
+    HWND w = GetForegroundWindow();
+    if (!w || !GetClientRect(w, &r) || !ClientToScreen(w, &o) || !GetCursorPos(&p)) return FALSE;
+    if (r.right <= 0 || r.bottom <= 0) return FALSE;
+    fx += vx * r.bottom * dt;
+    fy += vy * r.bottom * dt;
+    LONG ix = (LONG)fx, iy = (LONG)fy;  /* keep the fraction */
+    fx -= ix; fy -= iy;
+    LONG x = p.x + ix, y = p.y + iy;
+    if (x < o.x) x = o.x;
+    if (y < o.y) y = o.y;
+    if (x > o.x + r.right - 1) x = o.x + r.right - 1;
+    if (y > o.y + r.bottom - 1) y = o.y + r.bottom - 1;
+    if (x != p.x || y != p.y) SetCursorPos(x, y);
+    return TRUE;
+}
+
+static BOOL GameHasFocus(void)
+{
+    DWORD pid = 0;
+    HWND w = GetForegroundWindow();
+    if (w) GetWindowThreadProcessId(w, &pid);
+    return pid == GetCurrentProcessId();
+}
+
+/* Radial deadzone, rescaled to 0..1, then a response curve. */
+static void Stick(SHORT sx, SHORT sy, float dz, float curve, float *ox, float *oy)
+{
+    float x = sx / 32767.0f, y = sy / 32767.0f, m = sqrtf(x * x + y * y);
+    *ox = *oy = 0;
+    if (m <= dz || m <= 0) return;
+    float r = (m - dz) / (0.97f - dz);     /* most pads do not reach 1.0 */
+    if (r > 1) r = 1;
+    r = powf(r, curve);
+    *ox = x / m * r;
+    *oy = y / m * r;
+}
+
+static void Neutral(void)
+{
+    BYTE none[256] = { 0 };
+    ApplyKeys(none);
+    ApplyClicks(0);
+    EnterCriticalSection(&g_lock);
+    ZeroMemory(&g_pad, sizeof g_pad);
+    LeaveCriticalSection(&g_lock);
+}
+
+static volatile LONG g_joyActive;       /* engine accepted the virtual joystick */
+
+static volatile LONG g_rawLX, g_rawLY;  /* for the log */
+
+static float Elapsed(LARGE_INTEGER *last)
+{
+    LARGE_INTEGER now, f;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&f);
+    float dt = last->QuadPart ? (float)(now.QuadPart - last->QuadPart) / f.QuadPart : 0;
+    *last = now;
+    return dt > 0.1f ? 0.1f : dt;       /* no jump after a loading screen */
+}
+
+static float Throttle(BYTE v, float dz)
+{
+    float t = v / 255.0f;
+    return t <= dz ? 0 : (t - dz) / (1 - dz);
+}
+
+/* held[i]: 0 = up, 1 = down, 2 = down since before the last mode change. A button
+ * in state 2 does nothing until released, so the A that closes a menu does not
+ * also make you jump. */
+static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
+{
+    static int last = -1;
+    static LARGE_INTEGER clock;
+    BYTE want[256] = { 0 };
+    int mouse = 0, wheel = 0;
+    float lx, ly, rx, ry;
+    const Config c = g_cfg;             /* only this thread writes g_cfg */
+    const int mode = GameMode(&c);
+    const float dt = Elapsed(&clock);
+    g_rawLX = p->sThumbLX; g_rawLY = p->sThumbLY;
+
+    if (mode != last) {
+        Log("mode: %s", kModeName[mode]);
+        for (int i = 0; i < B_COUNT; i++) held[i] = 2;
+        last = mode;
+    }
+    Stick(p->sThumbLX, p->sThumbLY, c.dzLeft, mode == MODE_MENU ? c.lookCurve : c.moveCurve, &lx, &ly);
+    Stick(p->sThumbRX, p->sThumbRY, c.dzRight, c.lookCurve, &rx, &ry);
+
+    for (int i = 0; i < B_COUNT; i++) {
+        BOOL on = i == B_LT ? p->bLeftTrigger >= c.trigger * 255
+                : i == B_RT ? p->bRightTrigger >= c.trigger * 255
+                : (p->wButtons & kButtons[i].mask) != 0;
+        const Action a = c.map[mode][i];
+        if (on && held[i] != 2) switch (a.type) {
+            case ACT_KEY:   want[a.code & 255] = 1; break;
+            case ACT_MOUSE: mouse |= 1 << a.code; break;
+            case ACT_WHEEL: if (!held[i]) wheel += a.code; break;
+        }
+        held[i] = !on ? 0 : held[i] == 2 ? 2 : 1;
+    }
+
+    if (mode == MODE_MENU) {
+        FreeStuck();
+        float x = lx * c.cursorSpeed, y = -ly * c.cursorSpeed;
+        if (p->wButtons & XINPUT_GAMEPAD_DPAD_LEFT)  x -= c.dpadSpeed;
+        if (p->wButtons & XINPUT_GAMEPAD_DPAD_RIGHT) x += c.dpadSpeed;
+        if (p->wButtons & XINPUT_GAMEPAD_DPAD_UP)    y -= c.dpadSpeed;
+        if (p->wButtons & XINPUT_GAMEPAD_DPAD_DOWN)  y += c.dpadSpeed;
+        /* Before a click or wheel step, pull the cursor into the window too. */
+        BOOL ok = TRUE;
+        if (x || y || (mouse & ~g_click) || wheel) ok = MoveCursor(x, y, dt);
+        ApplyKeys(want);
+        ApplyClicks(ok ? mouse : 0);
+        if (wheel && ok) SendMouse(MOUSEEVENTF_WHEEL, wheel * WHEEL_DELTA);
+        EnterCriticalSection(&g_lock);
+        ZeroMemory(&g_pad, sizeof g_pad);
+        LeaveCriticalSection(&g_lock);
+        return;
+    }
+    ApplyClicks(0);
+
+    /* In a vehicle the triggers take over forward / backward from the stick. */
+    if (mode == MODE_VEHICLE)
+        ly = Throttle(p->bRightTrigger, c.dzTrigger) - Throttle(p->bLeftTrigger, c.dzTrigger);
+    if (!c.analogMove || !g_joyActive) {
+        if (ly >  0.35f) want['W'] = 1;
+        if (ly < -0.35f) want['S'] = 1;
+        if (lx < -0.35f) want['A'] = 1;
+        if (lx >  0.35f) want['D'] = 1;
+        lx = ly = 0;
+    }
+    ApplyKeys(want);
+    EnterCriticalSection(&g_lock);
+    g_pad.mx = rx * c.lookX;
+    g_pad.my = (c.invertY ? ry : -ry) * c.lookY;
+    g_pad.lx = lx * c.strafeScale;
+    g_pad.ly = ly;
+    g_pad.mouse = mouse;
+    g_pad.wheel += wheel;
+    LeaveCriticalSection(&g_lock);
+}
+static DWORD WINAPI PadThread(LPVOID unused)
+{
+    (void)unused;
+    int pad = -1;
+    BOOL active = FALSE;
+    BYTE held[B_COUNT] = { 0 };
+    DWORD nextScan = 0, nextIni = 0;
+    for (;; Sleep(4)) {
+        DWORD now = GetTickCount();
+        XINPUT_STATE st;
+        if ((LONG)(now - nextIni) >= 0) {
+            nextIni = now + 1000;
+            if (IniChanged()) { LoadConfig(); Log("config loaded"); }
+        }
+        if (pad >= 0 && g_xinput(pad, &st) != ERROR_SUCCESS) {
+            Log("controller %d disconnected", pad);
+            pad = -1;
+        }
+        if (pad < 0 && (LONG)(now - nextScan) >= 0) {
+            nextScan = now + 2000;      /* polling empty slots is slow */
+            for (int i = 0; i < 4 && pad < 0; i++)
+                if (g_xinput(i, &st) == ERROR_SUCCESS) { pad = i; Log("controller %d connected", i); }
+        }
+        if (pad < 0 || !g_cfg.enabled || !GameHasFocus()) {
+            if (active) { Neutral(); active = FALSE; }
+            FreeStuck();
+            continue;
+        }
+        if (!active) {
+            /* Buttons already held when focus arrives must not do anything. */
+            for (int i = 0; i < B_COUNT; i++) held[i] = 2;
+            active = TRUE;
+        }
+        Process(&st.Gamepad, held);
+    }
+    return 0;
+}
+
+/* ---- stale keys ----------------------------------------------------------- */
+
+/* The engine reads GetKeyboardState, which only learns of a key release through the
+ * game's message queue. Miss that message (loading screen, focus change) and the key
+ * stays down for good: the player walks or the camera spins by itself. Compare with
+ * the real state and let go of keys that have been up for a while. Runs on the game
+ * thread just before the engine reads the keyboard. The delay leaves quick taps
+ * alone. Mouse buttons (below 7) are FreeStuck's job. */
+#define STALE_MS 250
+static void FreeStaleKeys(void)
+{
+    static DWORD since[256];
+    BYTE ks[256];
+    BOOL changed = FALSE;
+    if (!g_cfg.enabled || !g_kmGetFlag || !g_kmGetFlag(KM_INPUT) || !GameHasFocus() || !GetKeyboardState(ks)) {
+        ZeroMemory(since, sizeof since);
+        return;
+    }
+    DWORD now = GetTickCount() | 1;     /* 0 means "not stale" */
+    for (int vk = 7; vk < 256; vk++) {
+        if (!(ks[vk] & 0x80) || (GetAsyncKeyState(vk) & 0x8000)) { since[vk] = 0; continue; }
+        if (!since[vk]) { since[vk] = now; continue; }
+        if (now - since[vk] < STALE_MS) continue;
+        ks[vk] &= 0x7f;                 /* keep the toggle bit (Caps Lock) */
+        since[vk] = 0;
+        changed = TRUE;
+        Log("key %d was stuck in the game, released", vk);
+    }
+    if (changed) SetKeyboardState(ks);
+}
+
+/* ---- diagnostics ---------------------------------------------------------- */
+
+/* With Log=2: once a second during play, log what the engine sees: enough to tell a stuck key
+ * from a stick value from something inside the game. Changes nothing. The offsets
+ * fit only the vital.dll of 2005-07-29, so check a known export first. */
+
+static void Diagnose(void)
+{
+    static LARGE_INTEGER clock;
+    static float secs;
+    static int frames, lines;
+    static BYTE *v;
+    if (lines > 300 || g_cfg.log < 2 || !g_kmGetFlag || !g_kmGetFlag(KM_INPUT)) return;
+    frames++;
+    secs += Elapsed(&clock);
+    if (secs < 1) return;
+    float fps = frames / secs;
+    secs = 0; frames = 0; lines++;
+    if (!v) {
+        v = (BYTE *)GetModuleHandleA("vital.dll");
+        if (!v || (BYTE *)(void *)GetProcAddress((HMODULE)v, "?KeyList@@3PAUt_KeyItem@@A") != v + 0xad358) { lines = 999; return; }
+    }
+    char keys[128] = "";
+    int n = 0;
+    const BYTE *ks = v + 0x3ff1d30;     /* the engine's copy of the keyboard state */
+    for (int i = 1; i < 256 && n < 110; i++) if (ks[i] & 0x80) n += snprintf(keys + n, sizeof keys - n, " %d%s", i, GetAsyncKeyState(i) & 0x8000 ? "" : "(up)");
+    float left[3] = { 0 }, right[3] = { 0 };
+    int bind = 0, axis = 0;
+    for (const BYTE *k = v + 0xad358; *(const DWORD *)k; k += 0x40) {
+        if (*(const DWORD *)k == 0x28) { memcpy(left, k + 0x28, 12); bind = *(const int *)(k + 8); axis = *(const int *)(k + 0x10); }
+        if (*(const DWORD *)k == 0x29) memcpy(right, k + 0x28, 12);
+    }
+    int id = g_clGetFocus ? g_clGetFocus(FOCUS_INPUT) : 0;
+    const BYTE *e = id > 0 && g_clEnt ? g_clEnt[id] : NULL;
+    EnterCriticalSection(&g_lock);
+    float px = g_pad.lx, py = g_pad.ly, mx = g_pad.mx;
+    LeaveCriticalSection(&g_lock);
+    Log("diag fps=%.0f raw=%ld,%ld pad=%.3f,%.3f look=%.1f filter=%.1f,%.1f left=%.5f/%.5f/%.5f right=%.5f/%.5f/%.5f bind=%d axis=%x joy=%ld ent=%d:%08lx keys:%s",
+        fps, g_rawLX, g_rawLY, px, py, mx, *(float *)(v + 0x440dad8), *(float *)(v + 0x440dadc),
+        left[0], left[1], left[2], right[0], right[1], right[2], bind, axis, g_joyActive,
+        id, e ? *(const DWORD *)(e + ENT_TYPE) : 0ul, keys);
+}
+
+/* ---- mouse device wrapper ---------------------------------------------- */
+
+typedef struct {
+    const IDirectInputDeviceAVtbl *lpVtbl;
+    LONG ref;
+    IDirectInputDeviceA *real;
+    LARGE_INTEGER last;
+    float fx, fy;
+} Mouse;
+#define M(p) ((Mouse *)(p))
+#define R(p) (M(p)->real)
+
+static HRESULT WINAPI M_QI(IDirectInputDeviceA *t, REFIID iid, void **o)
+{
+    if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IDirectInputDeviceA)) {
+        *o = t; InterlockedIncrement(&M(t)->ref); return S_OK;
+    }
+    return IDirectInputDevice_QueryInterface(R(t), iid, o);
+}
+static ULONG WINAPI M_AddRef(IDirectInputDeviceA *t) { return InterlockedIncrement(&M(t)->ref); }
+static ULONG WINAPI M_Release(IDirectInputDeviceA *t)
+{
+    LONG n = InterlockedDecrement(&M(t)->ref);
+    if (!n) { IDirectInputDevice_Release(R(t)); HeapFree(GetProcessHeap(), 0, t); }
+    return n;
+}
+static HRESULT WINAPI M_GetCaps(IDirectInputDeviceA *t, LPDIDEVCAPS c) { return R(t)->lpVtbl->GetCapabilities(R(t), c); }
+static HRESULT WINAPI M_EnumObj(IDirectInputDeviceA *t, LPDIENUMDEVICEOBJECTSCALLBACKA cb, LPVOID r, DWORD f) { return R(t)->lpVtbl->EnumObjects(R(t), cb, r, f); }
+static HRESULT WINAPI M_GetProp(IDirectInputDeviceA *t, REFGUID g, LPDIPROPHEADER h) { return R(t)->lpVtbl->GetProperty(R(t), g, h); }
+static HRESULT WINAPI M_SetProp(IDirectInputDeviceA *t, REFGUID g, LPCDIPROPHEADER h) { return R(t)->lpVtbl->SetProperty(R(t), g, h); }
+static HRESULT WINAPI M_Acquire(IDirectInputDeviceA *t) { return R(t)->lpVtbl->Acquire(R(t)); }
+static HRESULT WINAPI M_Unacquire(IDirectInputDeviceA *t) { return R(t)->lpVtbl->Unacquire(R(t)); }
+static HRESULT WINAPI M_GetState(IDirectInputDeviceA *t, DWORD cb, LPVOID out)
+{
+    HRESULT hr = R(t)->lpVtbl->GetDeviceState(R(t), cb, out);
+    if (cb < sizeof(DIMOUSESTATE)) return hr;
+    UpdateVehicle();                    /* the engine polls the mouse every frame */
+    FreeStaleKeys();
+    Diagnose();
+    /* The engine ignores hr and would use uninitialised stack on failure. */
+    if (FAILED(hr)) ZeroMemory(out, cb);
+    DIMOUSESTATE *ms = out;
+#ifdef BPC_TEST
+    extern volatile LONG g_realMouse;   /* lets the test tell your hand from the mod */
+    g_realMouse += labs(ms->lX) + labs(ms->lY);
+#endif
+    float dt = Elapsed(&M(t)->last);
+    EnterCriticalSection(&g_lock);
+    M(t)->fx += g_pad.mx * dt;
+    M(t)->fy += g_pad.my * dt;
+    int buttons = g_pad.mouse, wheel = g_pad.wheel;
+    g_pad.wheel = 0;
+    LeaveCriticalSection(&g_lock);
+    LONG ix = (LONG)M(t)->fx, iy = (LONG)M(t)->fy;  /* keep the fraction */
+    M(t)->fx -= ix; M(t)->fy -= iy;
+    ms->lX += ix;
+    ms->lY += iy;
+    ms->lZ += wheel * WHEEL_DELTA;
+    for (int i = 0; i < 3; i++)
+        if (buttons & (1 << i)) ms->rgbButtons[i] |= 0x80;
+    return hr;
+}
+static HRESULT WINAPI M_GetData(IDirectInputDeviceA *t, DWORD a, LPDIDEVICEOBJECTDATA b, LPDWORD c, DWORD d) { return R(t)->lpVtbl->GetDeviceData(R(t), a, b, c, d); }
+static HRESULT WINAPI M_SetFmt(IDirectInputDeviceA *t, LPCDIDATAFORMAT f) { return R(t)->lpVtbl->SetDataFormat(R(t), f); }
+static HRESULT WINAPI M_SetEvt(IDirectInputDeviceA *t, HANDLE h) { return R(t)->lpVtbl->SetEventNotification(R(t), h); }
+static HRESULT WINAPI M_SetCoop(IDirectInputDeviceA *t, HWND w, DWORD f) { return R(t)->lpVtbl->SetCooperativeLevel(R(t), w, f); }
+static HRESULT WINAPI M_ObjInfo(IDirectInputDeviceA *t, LPDIDEVICEOBJECTINSTANCEA o, DWORD a, DWORD b) { return R(t)->lpVtbl->GetObjectInfo(R(t), o, a, b); }
+static HRESULT WINAPI M_DevInfo(IDirectInputDeviceA *t, LPDIDEVICEINSTANCEA i) { return R(t)->lpVtbl->GetDeviceInfo(R(t), i); }
+static HRESULT WINAPI M_Panel(IDirectInputDeviceA *t, HWND w, DWORD f) { return R(t)->lpVtbl->RunControlPanel(R(t), w, f); }
+static HRESULT WINAPI M_Init(IDirectInputDeviceA *t, HINSTANCE h, DWORD v, REFGUID g) { return R(t)->lpVtbl->Initialize(R(t), h, v, g); }
+
+static const IDirectInputDeviceAVtbl kMouseVtbl = {
+    M_QI, M_AddRef, M_Release, M_GetCaps, M_EnumObj, M_GetProp, M_SetProp, M_Acquire,
+    M_Unacquire, M_GetState, M_GetData, M_SetFmt, M_SetEvt, M_SetCoop, M_ObjInfo,
+    M_DevInfo, M_Panel, M_Init
+};
+
+/* ---- virtual joystick (left stick) ------------------------------------- */
+
+/* {6B1E2F0A-3C57-4E0B-9A55-B01100C0DE01} */
+static const GUID kJoyGuid = { 0x6b1e2f0a, 0x3c57, 0x4e0b, { 0x9a, 0x55, 0xb0, 0x11, 0x00, 0xc0, 0xde, 0x01 } };
+static LARGE_INTEGER g_joyLast;
+static LONG g_joyRef;
+
+/*
+ * Every frame the engine adds (|axis| - 1000) * 4e-6 to the same accumulator to
+ * which a held key adds the frame time in seconds. It never scales the axis by
+ * frame time, so plain axis values would make speed depend on frame rate.
+ * Solving for "strength * dt" gives the value below.
+ */
+static LONG JoyAxis(float strength, float dt)
+{
+    if (strength == 0 || dt <= 0) return 0;
+    float v = 1000.0f + fabsf(strength) * dt / 4e-6f;
+    return (LONG)(strength < 0 ? -v : v);
+}
+
+static HRESULT WINAPI J_QI(IDirectInputDevice2A *t, REFIID iid, void **o)
+{
+    if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IDirectInputDeviceA) ||
+        IsEqualGUID(iid, &IID_IDirectInputDevice2A)) {
+        *o = t; InterlockedIncrement(&g_joyRef); return S_OK;
+    }
+    *o = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG WINAPI J_AddRef(IDirectInputDevice2A *t) { (void)t; return InterlockedIncrement(&g_joyRef); }
+static ULONG WINAPI J_Release(IDirectInputDevice2A *t)
+{
+    (void)t;
+    LONG n = InterlockedDecrement(&g_joyRef);
+    if (!n) g_joyActive = 0;
+    return n;
+}
+static HRESULT WINAPI J_GetCaps(IDirectInputDevice2A *t, LPDIDEVCAPS c) { (void)t; (void)c; return DIERR_UNSUPPORTED; }
+static HRESULT WINAPI J_EnumObj(IDirectInputDevice2A *t, LPDIENUMDEVICEOBJECTSCALLBACKA cb, LPVOID r, DWORD f) { (void)t; (void)cb; (void)r; (void)f; return DI_OK; }
+static HRESULT WINAPI J_GetProp(IDirectInputDevice2A *t, REFGUID g, LPDIPROPHEADER h) { (void)t; (void)g; (void)h; return DIERR_UNSUPPORTED; }
+static HRESULT WINAPI J_SetProp(IDirectInputDevice2A *t, REFGUID g, LPCDIPROPHEADER h) { (void)t; (void)g; (void)h; return DI_OK; }
+static HRESULT WINAPI J_Ok(IDirectInputDevice2A *t) { (void)t; return DI_OK; }
+static HRESULT WINAPI J_GetState(IDirectInputDevice2A *t, DWORD cb, LPVOID out)
+{
+    (void)t;
+    ZeroMemory(out, cb);
+    if (cb < sizeof(DIJOYSTATE)) return DIERR_INVALIDPARAM;
+    DIJOYSTATE *js = out;
+    for (int i = 0; i < 4; i++) js->rgdwPOV[i] = (DWORD)-1;
+    float dt = Elapsed(&g_joyLast);
+    EnterCriticalSection(&g_lock);
+    float x = g_pad.lx, y = g_pad.ly;
+    LeaveCriticalSection(&g_lock);
+    js->lX = JoyAxis(x, dt);
+    js->lY = JoyAxis(-y, dt);
+    /* "Invert mouse" also flips this axis in the engine, after a 0.7/0.3 filter
+     * whose steady state then becomes 0.7/1.3. Undo both. */
+    if (g_kmGetFlag && g_kmGetFlag(KM_INVERTMOUSE)) js->lY = (LONG)(-js->lY * (1.3f / 0.7f));
+    return DI_OK;
+}
+static HRESULT WINAPI J_GetData(IDirectInputDevice2A *t, DWORD a, LPDIDEVICEOBJECTDATA b, LPDWORD c, DWORD d) { (void)t; (void)a; (void)b; (void)d; if (c) *c = 0; return DI_OK; }
+static HRESULT WINAPI J_SetFmt(IDirectInputDevice2A *t, LPCDIDATAFORMAT f) { (void)t; return f && f->dwDataSize == sizeof(DIJOYSTATE) ? DI_OK : DIERR_INVALIDPARAM; }
+static HRESULT WINAPI J_SetEvt(IDirectInputDevice2A *t, HANDLE h) { (void)t; (void)h; return DI_OK; }
+static HRESULT WINAPI J_SetCoop(IDirectInputDevice2A *t, HWND w, DWORD f) { (void)t; (void)w; (void)f; g_joyActive = 1; Log("analog movement active"); return DI_OK; }
+static HRESULT WINAPI J_ObjInfo(IDirectInputDevice2A *t, LPDIDEVICEOBJECTINSTANCEA o, DWORD a, DWORD b) { (void)t; (void)o; (void)a; (void)b; return DIERR_UNSUPPORTED; }
+static HRESULT WINAPI J_DevInfo(IDirectInputDevice2A *t, LPDIDEVICEINSTANCEA i) { (void)t; (void)i; return DIERR_UNSUPPORTED; }
+static HRESULT WINAPI J_Panel(IDirectInputDevice2A *t, HWND w, DWORD f) { (void)t; (void)w; (void)f; return DI_OK; }
+static HRESULT WINAPI J_Init(IDirectInputDevice2A *t, HINSTANCE h, DWORD v, REFGUID g) { (void)t; (void)h; (void)v; (void)g; return DI_OK; }
+static HRESULT WINAPI J_CreateEffect(IDirectInputDevice2A *t, REFGUID g, LPCDIEFFECT e, LPDIRECTINPUTEFFECT *o, LPUNKNOWN u) { (void)t; (void)g; (void)e; (void)u; *o = NULL; return DIERR_UNSUPPORTED; }
+static HRESULT WINAPI J_EnumEffects(IDirectInputDevice2A *t, LPDIENUMEFFECTSCALLBACKA c, LPVOID r, DWORD f) { (void)t; (void)c; (void)r; (void)f; return DI_OK; }
+static HRESULT WINAPI J_EffectInfo(IDirectInputDevice2A *t, LPDIEFFECTINFOA i, REFGUID g) { (void)t; (void)i; (void)g; return DIERR_UNSUPPORTED; }
+static HRESULT WINAPI J_FFState(IDirectInputDevice2A *t, LPDWORD o) { (void)t; *o = 0; return DIERR_UNSUPPORTED; }
+static HRESULT WINAPI J_FFCommand(IDirectInputDevice2A *t, DWORD f) { (void)t; (void)f; return DIERR_UNSUPPORTED; }
+static HRESULT WINAPI J_EnumCreated(IDirectInputDevice2A *t, LPDIENUMCREATEDEFFECTOBJECTSCALLBACK c, LPVOID r, DWORD f) { (void)t; (void)c; (void)r; (void)f; return DI_OK; }
+static HRESULT WINAPI J_Escape(IDirectInputDevice2A *t, LPDIEFFESCAPE e) { (void)t; (void)e; return DIERR_UNSUPPORTED; }
+static HRESULT WINAPI J_SendData(IDirectInputDevice2A *t, DWORD a, LPCDIDEVICEOBJECTDATA b, LPDWORD c, DWORD d) { (void)t; (void)a; (void)b; (void)c; (void)d; return DIERR_UNSUPPORTED; }
+
+static const IDirectInputDevice2AVtbl kJoyVtbl = {
+    J_QI, J_AddRef, J_Release, J_GetCaps, J_EnumObj, J_GetProp, J_SetProp, J_Ok, J_Ok,
+    J_GetState, J_GetData, J_SetFmt, J_SetEvt, J_SetCoop, J_ObjInfo, J_DevInfo, J_Panel,
+    J_Init, J_CreateEffect, J_EnumEffects, J_EffectInfo, J_FFState, J_FFCommand,
+    J_EnumCreated, J_Escape, J_Ok, J_SendData
+};
+static struct { const IDirectInputDevice2AVtbl *lpVtbl; } g_joy = { &kJoyVtbl };
+
+/* ---- IDirectInput wrapper ---------------------------------------------- */
+
+typedef struct { const IDirectInputAVtbl *lpVtbl; LONG ref; IDirectInputA *real; } DInput;
+#define D(p) ((DInput *)(p))
+
+static HRESULT WINAPI D_QI(IDirectInputA *t, REFIID iid, void **o)
+{
+    if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IDirectInputA)) {
+        *o = t; InterlockedIncrement(&D(t)->ref); return S_OK;
+    }
+    return D(t)->real->lpVtbl->QueryInterface(D(t)->real, iid, o);
+}
+static ULONG WINAPI D_AddRef(IDirectInputA *t) { return InterlockedIncrement(&D(t)->ref); }
+static ULONG WINAPI D_Release(IDirectInputA *t)
+{
+    LONG n = InterlockedDecrement(&D(t)->ref);
+    if (!n) { D(t)->real->lpVtbl->Release(D(t)->real); HeapFree(GetProcessHeap(), 0, t); }
+    return n;
+}
+static HRESULT WINAPI D_CreateDevice(IDirectInputA *t, REFGUID g, LPDIRECTINPUTDEVICEA *out, LPUNKNOWN u)
+{
+    if (IsEqualGUID(g, &kJoyGuid)) {
+        InterlockedIncrement(&g_joyRef);
+        *out = (LPDIRECTINPUTDEVICEA)&g_joy;
+        return DI_OK;
+    }
+    HRESULT hr = D(t)->real->lpVtbl->CreateDevice(D(t)->real, g, out, u);
+    if (FAILED(hr) || !IsEqualGUID(g, &GUID_SysMouse)) return hr;
+
+    Mouse *m = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *m);
+    if (!m) return hr;
+    m->lpVtbl = &kMouseVtbl;
+    m->ref = 1;
+    m->real = *out;
+    *out = (LPDIRECTINPUTDEVICEA)m;
+    Log("mouse device wrapped");
+    FindEngine();
+
+    /* The engine tests its joystick flag after creating the mouse, so this is
+     * the moment to switch its joystick code on. */
+    if (g_cfg.enabled && g_cfg.analogMove) {
+        if (g_kmEnable) g_kmEnable(KM_JOYSTICK | KM_JOY_X_STRAFE | KM_JOY_Y_MOVE);
+        else Log("kmEnable not found, left stick falls back to WASD");
+    }
+    return hr;
+}
+static HRESULT WINAPI D_EnumDevices(IDirectInputA *t, DWORD type, LPDIENUMDEVICESCALLBACKA cb, LPVOID ref, DWORD f)
+{
+    if ((type & 0xff) == DIDEVTYPE_JOYSTICK && g_cfg.enabled && g_cfg.analogMove) {
+        /* Offer only the virtual stick: the physical pad would double up. */
+        DIDEVICEINSTANCEA i;
+        ZeroMemory(&i, sizeof i);
+        i.dwSize = sizeof i;
+        i.guidInstance = i.guidProduct = kJoyGuid;
+        i.dwDevType = DIDEVTYPE_JOYSTICK;
+        lstrcpyA(i.tszInstanceName, "Controller mod");
+        lstrcpyA(i.tszProductName, "Controller mod");
+        cb(&i, ref);
+        return DI_OK;
+    }
+    return D(t)->real->lpVtbl->EnumDevices(D(t)->real, type, cb, ref, f);
+}
+static HRESULT WINAPI D_Status(IDirectInputA *t, REFGUID g) { return D(t)->real->lpVtbl->GetDeviceStatus(D(t)->real, g); }
+static HRESULT WINAPI D_Panel(IDirectInputA *t, HWND w, DWORD f) { return D(t)->real->lpVtbl->RunControlPanel(D(t)->real, w, f); }
+static HRESULT WINAPI D_Init(IDirectInputA *t, HINSTANCE h, DWORD v) { return D(t)->real->lpVtbl->Initialize(D(t)->real, h, v); }
+
+static const IDirectInputAVtbl kDInputVtbl = {
+    D_QI, D_AddRef, D_Release, D_CreateDevice, D_EnumDevices, D_Status, D_Panel, D_Init
+};
+
+/* ---- exports ------------------------------------------------------------ */
+
+static HMODULE LoadSystem(const char *name)
+{
+    char p[MAX_PATH + 32];
+    UINT n = GetSystemDirectoryA(p, MAX_PATH);
+    snprintf(p + n, sizeof p - n, "\\%s", name);
+    return LoadLibraryA(p);
+}
+
+static void StartOnce(void)
+{
+    static LONG started;
+    if (InterlockedExchange(&started, 1)) return;
+    DeleteFileA(g_logPath);
+    IniChanged();
+    LoadConfig();
+    Log("Boiling Point controller mod 1.1.1");
+#ifdef BPC_TEST
+    extern DWORD WINAPI TestXInput(DWORD, XINPUT_STATE *);
+    g_xinput = TestXInput;
+#else
+    static const char *const dlls[] = { "xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll" };
+    for (int i = 0; i < 3 && !g_xinput; i++) {
+        HMODULE x = LoadSystem(dlls[i]);
+        if (x) g_xinput = (XInputGetState_t)(void *)GetProcAddress(x, "XInputGetState");
+        if (g_xinput) Log("using %s", dlls[i]);
+    }
+#endif
+    if (!g_xinput) { Log("no XInput DLL found, controller disabled"); return; }
+    HANDLE t = CreateThread(NULL, 0, PadThread, NULL, 0, NULL);
+    if (t) CloseHandle(t);
+}
+
+HRESULT WINAPI Proxy_DirectInputCreateA(HINSTANCE inst, DWORD ver, LPDIRECTINPUTA *out, LPUNKNOWN outer)
+{
+    typedef HRESULT (WINAPI *Create_t)(HINSTANCE, DWORD, LPDIRECTINPUTA *, LPUNKNOWN);
+    static Create_t real;
+    if (!real) {
+        HMODULE h = LoadSystem("dinput.dll");
+        if (h) real = (Create_t)(void *)GetProcAddress(h, "DirectInputCreateA");
+        if (!real) return DIERR_GENERIC;
+    }
+    StartOnce();
+    HRESULT hr = real(inst, ver, out, outer);
+    if (FAILED(hr)) { Log("DirectInputCreateA failed %08lx", (unsigned long)hr); return hr; }
+    DInput *d = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *d);
+    if (!d) return hr;
+    d->lpVtbl = &kDInputVtbl;
+    d->ref = 1;
+    d->real = *out;
+    *out = (LPDIRECTINPUTA)d;
+    return hr;
+}
+
+BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID r)
+{
+    (void)r;
+    if (why == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(h);
+        InitializeCriticalSection(&g_lock);
+        GetModuleFileNameA(h, g_iniPath, MAX_PATH - 24);
+        char *s = strrchr(g_iniPath, '\\');
+        s = s ? s + 1 : g_iniPath;
+        *s = 0;
+        lstrcpyA(g_logPath, g_iniPath);
+        lstrcatA(g_iniPath, "controller.ini");
+        lstrcatA(g_logPath, "controller.log");
+    } else if (why == DLL_PROCESS_DETACH) {
+        /* Never leave a key stuck in Windows when the game closes. */
+        for (int vk = 1; vk < 256; vk++) if (g_keyDown[vk]) SendKey(vk, FALSE);
+        ApplyClicks(0);
+        FreeStuck();
+    }
+    return TRUE;
+}

@@ -1,0 +1,52 @@
+# Boiling Point: Road to Hell, Xbox controller mod
+
+A proxy `DINPUT.dll`. The game loads it instead of the Windows one; it passes
+everything through and adds the controller. No game file is changed.
+
+## Install / uninstall
+
+Copy `build\DINPUT.dll` and `build\controller.ini` to the folder with `Xenus.exe`:
+`...\Boiling Point Road to Hell\gamedata\BoilingPoint`
+
+To uninstall, delete `DINPUT.dll`, `controller.ini` and `controller.log` there.
+
+Turn Steam Input off for this game (Steam > game Properties > Controller >
+Disable Steam Input). A Steam layout that also sends keys causes double input.
+
+## Settings
+
+Edit `controller.ini` in the game folder. Changes apply while the game runs.
+The buttons send keys, so if you rebind keys in the game, change them here too.
+
+## Modes
+
+The mod follows what the game is doing and switches by itself:
+
+| Mode | Active when | Difference |
+| --- | --- | --- |
+| On foot | normal play | the `[Buttons]` layout |
+| Vehicle | the player's input goes to a car, tank, boat, helicopter or plane | RT forward, LT backward, RB fire, LB right mouse button, stick only steers |
+| Menu | the engine has switched game input off (menu, inventory, map, dialogs) | left stick / D-pad move the cursor, A left click, B Esc, X right click, LB / RB scroll |
+
+`MenuCursor=0` and `VehicleTriggers=0` in `controller.ini` switch these off.
+`controller.log` records every mode change, useful if a screen is not recognised.
+
+## How it works
+
+| Input | Route |
+| --- | --- |
+| Right stick, triggers, bumpers | added to the DirectInput mouse state |
+| Left stick | virtual joystick, read by the engine's own unused joystick code |
+| Other buttons | key presses (SendInput), only while the game has focus |
+
+The engine does not scale joystick input by frame time, so the DLL compensates;
+otherwise walking speed would depend on frame rate.
+
+## Build and test
+
+`.\build.ps1` builds the DLL. It needs w64devkit (x86) in `tools\w64devkit`.
+
+`.\build.ps1 -Test` also builds `build\test\harness.exe`, which runs the game's
+own `vital.dll` with a simulated controller. Copy `vital.dll`, its DLL and `.dlv`
+dependencies and `GAME.INI` to `build\test` first, then run
+`build\test\harness.exe <full path of build\test>` and leave mouse and keyboard alone.
