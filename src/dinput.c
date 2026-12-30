@@ -60,7 +60,7 @@ static const struct { const char *name, *def[MODE_COUNT]; WORD mask; } kButtons[
 };
 
 typedef struct {
-    int enabled, analogMove, invertY, log, menuCursor, vehicleTriggers;
+    int enabled, analogMove, invertY, log, menuCursor, vehicleTriggers, prompts;
     float lookX, lookY, lookCurve, dzLeft, dzRight, trigger, moveCurve, strafeScale;
     float cursorSpeed, dpadSpeed, dzTrigger;
     Action map[MODE_COUNT][B_COUNT];
@@ -154,6 +154,7 @@ static void LoadConfig(void)
     c.cursorSpeed = IniF("CursorSpeed", 1.0f, 0, 10);
     c.dpadSpeed   = IniF("CursorSpeedDpad", 0.35f, 0, 10);
     c.vehicleTriggers = IniF("VehicleTriggers", 1, 0, 1) != 0;
+    c.prompts     = IniF("ButtonPrompts", 1, 0, 1) != 0;
     c.dzTrigger   = IniF("ThrottleDeadzone", 0.12f, 0, 0.9f);
     g_cfg.log = c.log;
     for (int i = 0; i < B_COUNT; i++)
@@ -198,6 +199,14 @@ static BYTE **g_clEnt;                  /* cl_ent[id], the engine's entity table
 
 static volatile LONG g_inVehicle;
 
+static void HookKeyNames(HMODULE vital);
+#ifdef BPC_TEST
+__declspec(dllexport)
+#else
+static
+#endif
+int FixTextFit(void);
+
 static void FindEngine(void)
 {
     HMODULE v = GetModuleHandleA("vital.dll");
@@ -206,6 +215,8 @@ static void FindEngine(void)
     g_clGetFocus = (clGetFocus_t)(void *)GetProcAddress(v, "clGetFocus");
     g_clEnt      = (BYTE **)(void *)GetProcAddress(v, "?cl_ent@@3PAPAVt_entity@@A");
     g_kmGetFlag  = (kmGetFlag_t)(void *)GetProcAddress(v, "kmGetFlag");
+    if (!FixTextFit()) Log("text fitting code not recognised, no button names on the controls screen");
+    HookKeyNames(v);
     if (!g_kmGetFlag) Log("kmGetFlag not found, no menu mode");
     if (!g_clGetFocus || !g_clEnt) Log("clGetFocus or cl_ent not found, no vehicle mode");
 }
@@ -231,6 +242,124 @@ static int GameMode(const Config *c)
 {
     if (c->menuCursor && g_kmGetFlag && !g_kmGetFlag(KM_INPUT)) return MODE_MENU;
     return c->vehicleTriggers && g_inVehicle ? MODE_VEHICLE : MODE_FOOT;
+}
+
+/* ---- button names in the game's texts -------------------------------------- */
+
+/* kmGetHardkeyName turns a key code into the text the player sees, both on the
+ * controls screen (Xenus.exe) and in help texts such as "Drive forwards: {1}"
+ * (game.dll). Add the controller button there: "Space" becomes "Space or A". */
+typedef int (__cdecl *KeyName_t)(int, char *);
+static KeyName_t g_keyName;             /* the original function */
+static BYTE *g_keyList;                 /* the engine's actions, 0x40 bytes each */
+static volatile LONG g_padOn;           /* a controller is connected */
+#define NAME_MAX 64                     /* text field on the controls screen */
+
+static const char *PadName(int code, int mode)
+{
+    static const char *const names[B_COUNT] = {
+        "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "Back", "Start", "L3", "R3",
+        "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right" };
+    const char *found = NULL;
+    Action a = { ACT_KEY, code };
+    int move = 0;                       /* 1 forward, 2 back, 0x28 left, 0x29 right */
+
+    if (code == -1 || code == 0) return NULL;
+    if (code <= -2 && code >= -4) { a.type = ACT_MOUSE; a.code = -2 - code; }
+    else if (code == -6 || code == -7) { a.type = ACT_WHEEL; a.code = code == -6 ? 1 : -1; }
+    else if (code < 0) return NULL;
+
+    EnterCriticalSection(&g_lock);
+    if (g_cfg.enabled && g_cfg.prompts) {
+        if (!g_cfg.analogMove) move = code == 'W' ? 1 : code == 'S' ? 2 : code == 'A' ? 0x28 : code == 'D' ? 0x29 : 0;
+        else for (const int *k = (const int *)g_keyList; k && k[0]; k += 0x10)
+            if (k[2] == code && (k[0] == 1 || k[0] == 2 || k[0] == 0x28 || k[0] == 0x29)) move = k[0];
+        if (move) found = mode == MODE_VEHICLE && move <= 2 ? (move == 1 ? "RT" : "LT") : "LS";
+        for (int i = 0; i < B_COUNT && !found; i++)
+            if (g_cfg.map[mode][i].type == a.type && g_cfg.map[mode][i].code == a.code) found = names[i];
+    }
+    LeaveCriticalSection(&g_lock);
+    return found;
+}
+
+/* The controls screen shrinks a key name until it fits its column: scale *= sqrt(fit),
+ * until fit >= 1. Rounding can leave fit just below 1 for good, and the game hangs.
+ * The game's own names seldom need shrinking, "Left Mouse Button or RT" does. Let the
+ * loop compare with 0.999 instead: every step then shrinks the text noticeably, and the
+ * loop's own lower limit (scale 0.1) ends it in any case. */
+static int g_fitFixed;
+#ifdef BPC_TEST
+__declspec(dllexport)
+#else
+static
+#endif
+int FixTextFit(void)
+{
+    static const float enough = 0.999f;
+    BYTE *x = (BYTE *)(void *)GetModuleHandleA("Xenus.exe");
+    MEMORY_BASIC_INFORMATION mi;
+    DWORD old;
+    if (g_fitFixed || !x) return g_fitFixed;
+    BYTE *f = x + 0xfea0;               /* fcom [1.0f]; fnstsw ax; test ah,1; jne loop */
+    const float *one = (const float *)(void *)(x + 0x6ca5c);
+    if (!VirtualQuery(f, &mi, sizeof mi) || mi.State != MEM_COMMIT || (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD))
+        || !VirtualQuery(one, &mi, sizeof mi) || mi.State != MEM_COMMIT || (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return 0;
+    if (memcmp(f, "\xd8\x15", 2) || *(const float **)(void *)(f + 2) != one || *one != 1.0f
+        || memcmp(f + 6, "\xdf\xe0\xf6\xc4\x01\x0f\x85\x36\xff\xff\xff", 11)) return 0;
+    if (!VirtualProtect(f, 6, PAGE_EXECUTE_READWRITE, &old)) return 0;
+    *(const float **)(void *)(f + 2) = &enough;
+    VirtualProtect(f, 6, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), f, 6);
+    return g_fitFixed = 1;
+}
+
+static int __cdecl KeyNameHook(int code, char *out)
+{
+    int r = g_keyName(code, out);
+    const void *from = __builtin_return_address(0);
+    if (!r || !out[0] || !g_padOn) return r;
+    /* The controls screen lists the buttons on foot; help texts follow the player. */
+    int mode = MODE_FOOT;
+    HMODULE m = NULL;
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, from, &m);
+    if (m == GetModuleHandleA("Xenus.exe")) {
+        if (!g_fitFixed) return r;      /* a longer name could hang the game */
+    } else {
+        UpdateVehicle();
+        if (g_cfg.vehicleTriggers && g_inVehicle) mode = MODE_VEHICLE;
+    }
+    const char *pad = PadName(code, mode);
+    int n = lstrlenA(out);
+    if (pad && n + 4 + lstrlenA(pad) < NAME_MAX) {
+        lstrcpyA(out + n, " or ");
+        lstrcpyA(out + n + 4, pad);
+    }
+    if (g_cfg.log > 1) Log("name %d (%s): %s", code, kModeName[mode], out);
+    return r;
+}
+
+/* Redirects the function in memory. Its first two instructions are exactly the five
+ * bytes a jump needs; if they differ, this is another engine version: leave it. */
+static void HookKeyNames(HMODULE vital)
+{
+    static const BYTE expect[5] = { 0x8b, 0x4c, 0x24, 0x04, 0x56 };  /* mov ecx,[esp+4]; push esi */
+    DWORD old;
+    if (g_keyName) return;
+    BYTE *f = (BYTE *)(void *)GetProcAddress(vital, "?kmGetHardkeyName@@YAHHPAD@Z");
+    g_keyList = (BYTE *)(void *)GetProcAddress(vital, "?KeyList@@3PAUt_KeyItem@@A");
+    if (!f || memcmp(f, expect, 5)) { Log("key name function not recognised, no button names"); return; }
+    BYTE *t = VirtualAlloc(NULL, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!t) return;
+    memcpy(t, f, 5);
+    t[5] = 0xe9;
+    *(LONG *)(t + 6) = (LONG)((f + 5) - (t + 10));
+    if (!VirtualProtect(f, 5, PAGE_EXECUTE_READWRITE, &old)) { VirtualFree(t, 0, MEM_RELEASE); return; }
+    g_keyName = (KeyName_t)(void *)t;
+    f[0] = 0xe9;
+    *(LONG *)(f + 1) = (LONG)((BYTE *)(void *)KeyNameHook - (f + 5));
+    VirtualProtect(f, 5, old, &old);
+    FlushInstructionCache(GetCurrentProcess(), f, 5);
+    Log("button names active");
 }
 
 /* ---- controller thread ------------------------------------------------- */
@@ -475,6 +604,7 @@ static DWORD WINAPI PadThread(LPVOID unused)
             for (int i = 0; i < 4 && pad < 0; i++)
                 if (g_xinput(i, &st) == ERROR_SUCCESS) { pad = i; Log("controller %d connected", i); }
         }
+        g_padOn = pad >= 0;
         if (pad < 0 || !g_cfg.enabled || !GameHasFocus()) {
             if (active) { Neutral(); active = FALSE; }
             FreeStuck();
@@ -813,7 +943,7 @@ static void StartOnce(void)
     DeleteFileA(g_logPath);
     IniChanged();
     LoadConfig();
-    Log("Boiling Point controller mod 1.1.1");
+    Log("Boiling Point controller mod 1.2.1");
 #ifdef BPC_TEST
     extern DWORD WINAPI TestXInput(DWORD, XINPUT_STATE *);
     g_xinput = TestXInput;

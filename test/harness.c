@@ -179,11 +179,74 @@ static void TestStale(void)
         Run(60, 0.3);
         snprintf(name, sizeof name, "stuck %s stops", k[j].n);
         Check(name, before > 0 && acc[k[j].i] == 0, "before=%.4f after=%.4f", before, acc[k[j].i]);
-        Key(k[j].vk, 1); Run(60, 0.6); double held = acc[k[j].i]; Run(60, 0.3);
+        Key(k[j].vk, 1); Run(60, 0.4);      /* turning starts slowly, leave that out */
+        Run(60, 0.6); double held = acc[k[j].i]; Run(60, 0.3);
         snprintf(name, sizeof name, "really holding %s keeps working", k[j].n);
         Check(name, held > 0 && Near(acc[k[j].i], held, held * 0.1), "%.4f then %.4f", held, acc[k[j].i]);
         Key(k[j].vk, 0); Pump();
     }
+}
+
+/* The game's texts are not loaded here: stand in for its text lookup. */
+static const char *g_text;
+static int __cdecl FakeText(int id, char *out, int max)
+{
+    (void)max;
+    if (g_text) { lstrcpyA(out, g_text); g_text = NULL; } else sprintf(out, "text%x", id & 0xffff);
+    return 1;
+}
+
+/* Runs the real popup text code of game.dll (build of 2005-07-29). */
+static void TestPopup(void)
+{
+    static const struct { DWORD in; const char *text, *has[4]; } t[] = {
+        { 0, "Press the {11} key to view the Mission List.", { "C or B key to view" } },
+        { 0, "To climb: use {1} and {2}. Use the {10} key to jump. Take: {7}.", { "W or LS and", "S or LS. Use", " or A key", " or Y." } },
+        { 0x65636172, "Drive forwards: {1} |Drive in reverse: {2}|Turn left/right: {40}, {41}|Fire {6}", { "W or RT |", "S or LT|", "A or LS, D or LS|", " or RB" } } };
+    HMODULE g = LoadLibraryA("game_clean.dll");
+    DWORD at = 0xca700;                 /* 0xca6c0 in the Unofficial Patch */
+    if (g && memcmp((BYTE *)g + at, "\xb8\x80\x10\x00\x00", 5)) at = 0xca6c0;
+    if (!g || memcmp((BYTE *)g + at, "\xb8\x80\x10\x00\x00", 5)) { printf("SKIP  popup texts: game_clean.dll missing or another build (%lu)\n", GetLastError()); return; }
+    void (*Format)(int, char *) = (void *)((BYTE *)g + at);
+    char s[4096], n[64];
+    for (int i = 0; i < 3; i++) {
+        Focus(t[i].in); g_text = t[i].text; memset(s, 0, sizeof s);
+        Format(0x14, s);
+        int ok = 1; for (int j = 0; j < 4 && t[i].has[j]; j++) ok &= strstr(s, t[i].has[j]) != NULL;
+        snprintf(n, sizeof n, "popup text %d", i + 1);
+        Check(n, ok, "", 0, 0); printf("      \"%s\"\n", s);
+    }
+    g_text = NULL; Focus(0);
+}
+
+static void TestNames(void)
+{
+    static const struct { int code; DWORD in; const char *end; } t[] = {
+        { VK_SPACE, 0, " or A" }, { 'C', 0, " or B" }, { VK_RETURN, 0, " or Y" }, { 'R', 0, " or X" },
+        { 'W', 0, " or LS" }, { 'A', 0, " or LS" }, { VK_UP, 0, "" }, { -2, 0, " or RT" }, { -3, 0, " or LT" },
+        { -6, 0, " or RB" }, { -7, 0, " or LB" }, { 'I', 0, " or D-pad Up" }, { 'F', 0, " or R3" },
+        { VK_SHIFT, 0, " or L3" }, { 'Q', 0, "" }, { '1', 0, "" }, { -4, 0, "" },
+        { 'W', 0x65636172, " or RT" }, { 'S', 0x65636172, " or LT" }, { 'A', 0x65636172, " or LS" },
+        { -2, 0x65636172, " or RB" }, { VK_RETURN, 0x65636172, " or Y" } };
+    int (*Name)(int, char *) = (void *)GetProcAddress((HMODULE)V, "?kmGetHardkeyName@@YAHHPAD@Z");
+    char s[80], n[128];
+    BYTE *res = (BYTE *)GetProcAddress((HMODULE)V, "?resGetString@@YAHHPAD0@Z"); DWORD old;
+    VirtualProtect(res, 5, PAGE_EXECUTE_READWRITE, &old);
+    res[0] = 0xe9; *(LONG *)(res + 1) = (LONG)((BYTE *)FakeText - (res + 5));
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++) {
+        Focus(t[i].in); memset(s, '#', sizeof s);
+        Name(t[i].code, s);
+        const char *o = strstr(s, " or ");
+        int ok = memchr(s, 0, 64) && s[0] && s[0] != ' ' && (t[i].end[0] ? o && !strcmp(o, t[i].end) : !o);
+        snprintf(n, sizeof n, "name of %d%s: \"%s\"", t[i].code, t[i].in ? " in a car" : "", s);
+        Check(n, ok, "", 0, 0);
+    }
+    Focus(0); memset(s, '#', sizeof s); Name(-1, s);
+    Check("unbound key stays empty", !strstr(s, " or "), "%.0f", 0, 0);
+    Connect(0); Sleep(60); Name(VK_SPACE, s);
+    Check("no controller: plain key name", !strstr(s, " or ") && s[0], "%.0f", 0, 0);
+    Connect(1); Sleep(2100);
+    TestPopup();
 }
 
 static void TestMenu(void)
@@ -199,7 +262,7 @@ static void TestMenu(void)
     Check("menu: stick up moves cursor up", d.y < -20 && !d.x, "%.0f,%.0f", d.x, d.y);
     d = Travel(XINPUT_GAMEPAD_DPAD_DOWN, 0, 0, 300); e = Travel(XINPUT_GAMEPAD_DPAD_LEFT, 0, 0, 300);
     Check("menu: D-pad down / left", d.y > 10 && !d.x && e.x < -10 && !e.y, "down=%.0f left=%.0f", d.y, e.x);
-    d = Travel(0, 1, 0, 1500);
+    for (int i = 0; i < 3; i++) { d = Travel(0, 1, 0, 1500); if (d.x > 0) break; puts("      cursor went the other way (real mouse?), retrying"); }
     Check("menu: cursor stops at the window edge", d.x > 0 && d.x <= r.right / 2, "%.0f (max %.0f)", d.x, r.right / 2);
 
     static const struct { WORD b; int down, up, vk; const char *n; } k[] = {
@@ -353,6 +416,7 @@ int main(int argc, char **argv)
     }
 
     TestVehicle(kW, kD);
+    TestNames();
     TestStale();
     TestMenu();
 

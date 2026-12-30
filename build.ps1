@@ -14,5 +14,6 @@ if ($Test) {
     Invoke-Gcc @flags -DBPC_TEST -shared -o "$root\build\test\DINPUT.dll" "$root\src\dinput.c" "$root\test\hooks.c" "$root\src\dinput.def" @libs
     Copy-Item "$root\src\controller.ini" "$root\build\test\controller.ini" -Force
     Invoke-Gcc -std=gnu11 -O1 -Wall -Wno-cast-function-type -msse2 -mstackrealign -static -o "$root\build\test\harness.exe" "$root\test\harness.c" -luser32 -lwinmm
+    Invoke-Gcc -std=gnu11 -O1 -Wall -Wno-cast-function-type -Wno-parentheses -msse2 -mstackrealign -static -o "$root\build\test\fit.exe" "$root\test\fit.c"
 }
 Get-ChildItem "$root\build" -Recurse -File | ForEach-Object { "$($_.Length)`t$($_.FullName.Substring($root.Length + 1))" }

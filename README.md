@@ -50,3 +50,13 @@ otherwise walking speed would depend on frame rate.
 own `vital.dll` with a simulated controller. Copy `vital.dll`, its DLL and `.dlv`
 dependencies and `GAME.INI` to `build\test` first, then run
 `build\test\harness.exe <full path of build\test>` and leave mouse and keyboard alone.
+
+## Button names in texts
+
+With `ButtonPrompts=1` the mod adds the controller button wherever the game shows a key name: the controls
+screen and the help popups ("Space or A"). It redirects `kmGetHardkeyName` in `vital.dll` in memory. Help texts
+use the vehicle buttons while driving; the controls screen always shows the buttons on foot. LS = left stick.
+
+The controls screen of `Xenus.exe` can hang while shrinking a long key name to its column. `FixTextFit` patches
+that loop in memory. If the code is not recognised, names on that screen stay unchanged. `test\fit.c` reproduces
+the hang with the real code (needs a copy of `Xenus.exe` in the test folder).
