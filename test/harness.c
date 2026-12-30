@@ -6,6 +6,7 @@
 #include <xinput.h>
 #include <stdio.h>
 #include <math.h>
+#include <setjmp.h>
 
 #define RVA_INIT 0x50050   /* ecx = hwnd, eax = ini path */
 #define RVA_POLL 0x506a0
@@ -31,8 +32,20 @@ static void Check(const char *n, int ok, const char *fmt, double a, double b)
     if (!ok) g_fail++;
 }
 
+/* Stand-in for the player: what the game does with its stance keys. */
+static BYTE g_ent[0x1a200];
+static int g_real, g_show = 1;      /* real stance; whether the mod can read it */
+static void StanceKey(int vk)
+{
+    if (vk == VK_NEXT && g_real < 2) g_real++;
+    if (vk == VK_PRIOR && g_real > 0) g_real--;
+    if (vk == 'C') g_real = 0;
+    if (g_show) g_ent[0x1a1d5] = (BYTE)g_real;
+}
+
 static LRESULT CALLBACK Proc(HWND w, UINT m, WPARAM a, LPARAM b)
 {
+    if (m == WM_KEYDOWN) StanceKey((int)a);
     if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) { g_down[a & 255]++; return 0; }
     if (m == WM_KEYUP || m == WM_SYSKEYUP) { g_up[a & 255]++; return 0; }
     if (m == WM_MOUSEWHEEL) g_wheel += (SHORT)HIWORD(a);
@@ -101,10 +114,9 @@ static int Near(double v, double want, double tol) { return fabs(v - want) <= to
 /* Pretends the player's input goes to an entity of this type, as when driving. */
 static void Focus(DWORD type)
 {
-    static BYTE ent[64];
     BYTE **cl = (void *)GetProcAddress((HMODULE)V, "?cl_ent@@3PAPAVt_entity@@A");
-    *(DWORD *)(ent + 8) = type;
-    cl[500] = type ? ent : NULL;
+    *(DWORD *)(g_ent + 8) = type;
+    cl[500] = type ? g_ent : NULL;
     *(WORD *)(V + RVA_FOCUS + 4 * 8) = type ? 500 : 0;
     Poll(0.016f); Sleep(30);        /* the mod looks at this from the engine poll */
 }
@@ -189,9 +201,18 @@ static void TestStale(void)
 
 /* The game's texts are not loaded here: stand in for its text lookup. */
 static const char *g_text;
+static int g_probe;                 /* ask for key names from inside the help function, then leave it */
+static char g_probed[2][64];
+static jmp_buf g_out;
 static int __cdecl FakeText(int id, char *out, int max)
 {
     (void)max;
+    if (g_probe) {
+        int (*Name)(int, char *) = (void *)GetProcAddress((HMODULE)V, "?kmGetHardkeyName@@YAHHPAD@Z");
+        g_probe = 0;
+        Name('W', g_probed[0]); Name('Q', g_probed[1]);
+        longjmp(g_out, 1);
+    }
     if (g_text) { lstrcpyA(out, g_text); g_text = NULL; } else sprintf(out, "text%x", id & 0xffff);
     return 1;
 }
@@ -216,7 +237,108 @@ static void TestPopup(void)
         snprintf(n, sizeof n, "popup text %d", i + 1);
         Check(n, ok, "", 0, 0); printf("      \"%s\"\n", s);
     }
+    /* Getting in: the text is made while the input still goes to the player. */
+    int (*Show)(DWORD) = (void *)GetProcAddress(GetModuleHandleA("game.dll"), "tutorialShow");
+    int (*Name)(int, char *) = (void *)GetProcAddress((HMODULE)V, "?kmGetHardkeyName@@YAHHPAD@Z");
+    if (!Show || *(BYTE *)Show != 0xe9) { Check("help text function is hooked", 0, "%.0f", 0, 0); return; }
+    /* The original looks up its texts in the running game, so let it end at once:
+     * its own switch for "help texts off" is zero here. Ask for a name from inside. */
+    Focus(0x706c6179);
+    Check("help texts off: nothing breaks", Show(0x65636172) == 0, "%.0f", 0, 0);
+    /* Now with help texts on, through the real function up to its text lookup. */
+    DWORD *on = *(DWORD **)((BYTE *)Show + 11), was = *on;
+    float *clock = (float *)GetProcAddress((HMODULE)V, "?DrawFrameTime@@3MA"), t0 = *clock;
+    *on = 1; *clock = 1000; g_probe = 1;
+    if (!setjmp(g_out)) Show(0x65636172);
+    int reached = !g_probe; g_probe = 0; *on = was; *clock = t0;
+    Check("car help text while getting in: vehicle buttons", reached && !strcmp(g_probed[0], "W or RT") && !strcmp(g_probed[1], "Q or A"), "reached=%.0f", reached, 0);
+    printf("      \"%s\", \"%s\"\n", g_probed[0], g_probed[1]);
+    Show(0x65636172);                   /* a normal return, so the mod forgets the car */
+    Name('W', s); Check("on foot again after a vehicle help text", !strcmp(s, "W or LS"), "", 0, 0);
     g_text = NULL; Focus(0);
+}
+
+/* Frames pass, as in the game. */
+static void Frames(int ms) { for (double t = Now() + ms / 1000.0; Now() < t; ) { Pump(); Poll(0.016f); Sleep(12); } }
+
+/* Presses buttons for ms and checks exactly which keys the game gets, in order of vk. */
+static void Press(const char *n, WORD first, WORD b, int ms, int vk1, int vk2)
+{
+    if (first) { Pad(first, 0, 0, 0, 0, 0, 0); Frames(60); }
+    ZeroMemory(g_down, sizeof g_down); ZeroMemory(g_up, sizeof g_up);
+    Pad(first | b, 0, 0, 0, 0, 0, 0); Frames(ms);
+    Pad(first, 0, 0, 0, 0, 0, 0); Frames(first ? 60 : 350);
+    if (first) { Pad(0, 0, 0, 0, 0, 0, 0); Frames(350); }
+    int bad = 0, d = 0, u = 0; char got[64] = "";
+    for (int i = 0; i < 256; i++) {
+        d += g_down[i]; u += g_up[i];
+        int want = (i == vk1) + (i == vk2);
+        if (i && (g_down[i] != want || g_up[i] != want)) bad = 1;
+        if (g_down[i] && strlen(got) < 50) sprintf(got + strlen(got), " %d", i);
+    }
+    Check(n, !bad && !(GetAsyncKeyState(vk1) & 0x8000), "down=%.0f up=%.0f", d, u);
+    if (bad) printf("      keys pressed:%s\n", got);
+}
+
+static void Stance(const char *n, int ms, int want)
+{
+    char s[96]; snprintf(s, sizeof s, "%s", n);
+    Pad(XINPUT_GAMEPAD_B, 0, 0, 0, 0, 0, 0); Frames(ms);
+    Pad(0, 0, 0, 0, 0, 0, 0); Frames(900);
+    Check(s, g_real == want, "stance=%.0f (want %.0f)", g_real, want);
+}
+
+static void TestTapHold(void)
+{
+    const WORD BK = XINPUT_GAMEPAD_BACK;
+    Focus(0x706c6179); Frames(100);
+    Press("tap X = reload", 0, XINPUT_GAMEPAD_X, 80, 'R', 0);
+    Press("hold X = put weapon away, no reload", 0, XINPUT_GAMEPAD_X, 700, '0', 0);
+    Press("tap Back = objectives", 0, BK, 80, 'O', 0);
+    Press("hold Back alone = nothing", 0, BK, 800, 0, 0);
+    Press("Back+A = phone, no jump, no objectives", BK, XINPUT_GAMEPAD_A, 80, 'K', 0);
+    Press("Back+B = binoculars, no crouch", BK, XINPUT_GAMEPAD_B, 80, 'B', 0);
+    Press("Back+X held = ammo type, not the hold action", BK, XINPUT_GAMEPAD_X, 700, 'V', 0);
+    Press("Back+Y = notepad", BK, XINPUT_GAMEPAD_Y, 80, 'L', 0);
+    Press("Back+LB = 1st person", BK, XINPUT_GAMEPAD_LEFT_SHOULDER, 80, VK_F9, 0);
+    Press("Back+RB = 3rd person", BK, XINPUT_GAMEPAD_RIGHT_SHOULDER, 80, VK_F10, 0);
+    Press("Back+D-pad down = mini map", BK, XINPUT_GAMEPAD_DPAD_DOWN, 80, VK_TAB, 0);
+    Press("Back+L3 keeps slow walk", BK, XINPUT_GAMEPAD_LEFT_THUMB, 80, VK_SHIFT, 0);
+
+    /* Back let go first: the phone key must be released with A, and A must not jump. */
+    ZeroMemory(g_down, sizeof g_down); ZeroMemory(g_up, sizeof g_up);
+    Pad(BK, 0, 0, 0, 0, 0, 0); Frames(50); Pad(BK | XINPUT_GAMEPAD_A, 0, 0, 0, 0, 0, 0); Frames(50);
+    Pad(XINPUT_GAMEPAD_A, 0, 0, 0, 0, 0, 0); Frames(50); int still = !g_up['K'];
+    Pad(0, 0, 0, 0, 0, 0, 0); Frames(300);
+    Check("Back released before A: no jump", still && g_up['K'] == 1 && !g_down[VK_SPACE] && !g_down['O'], "phone=%.0f jump=%.0f", g_down['K'], g_down[VK_SPACE]);
+
+    for (int blind = 0; blind < 2; blind++) {
+        g_real = 0; g_ent[0x1a1d5] = 0; g_show = !blind; Frames(500);
+        if (blind) {        /* the number never moves: two presses to find out, then correct */
+            puts("      now with a stance the mod cannot read:");
+            for (int i = 0; i < 2; i++) { Pad(XINPUT_GAMEPAD_B, 0, 0, 0, 0, 0, 0); Frames(60); Pad(0, 0, 0, 0, 0, 0, 0); Frames(900); }
+        } else Stance("tap B: crouch and stay down", 60, 1);
+        Stance("tap B again: stand up", 60, 0);
+        Stance("hold B: prone", 700, 2);
+        Stance("tap B while prone: crouch", 60, 1);
+        Stance("hold B while crouched: prone", 700, 2);
+        Stance("hold B while prone: stand up", 700, 0);
+    }
+    g_show = 1; g_real = 0; g_ent[0x1a1d5] = 0; StanceKey(VK_NEXT); Frames(300); StanceKey(VK_PRIOR); Frames(100);
+
+    /* The player crouched with the keyboard: the mod has to notice. */
+    StanceKey(VK_NEXT); Frames(100);
+    Stance("crouched by keyboard, tap B: stand up", 60, 0);
+
+    Focus(0x65636172); Frames(100);
+    Press("car: A = start engine", 0, XINPUT_GAMEPAD_A, 500, 'Q', 0);
+    Press("car: B = stop engine, no crouch", 0, XINPUT_GAMEPAD_B, 500, 'Z', 0);
+    Press("car: X = jump key, no hold action", 0, XINPUT_GAMEPAD_X, 700, VK_SPACE, 0);
+    Press("car: L3 = reload", 0, XINPUT_GAMEPAD_LEFT_THUMB, 80, 'R', 0);
+    Press("car: Back+RB = 3rd person", BK, XINPUT_GAMEPAD_RIGHT_SHOULDER, 80, VK_F10, 0);
+    Focus(0x6573616d); Pad(0, 0, 255, 0, 0, 0, 0); Run(60, 0.3);
+    Check("SAM launcher: RT = accelerate, does not fire", acc[FWD] > 0.9 && !*(int *)(V + RVA_BTN), "%.3f %.0f", acc[FWD], *(int *)(V + RVA_BTN));
+    Pad(0, 0, 0, 0, 0, 0, 0); Focus(0); Frames(60);
 }
 
 static void TestNames(void)
@@ -225,7 +347,9 @@ static void TestNames(void)
         { VK_SPACE, 0, " or A" }, { 'C', 0, " or B" }, { VK_RETURN, 0, " or Y" }, { 'R', 0, " or X" },
         { 'W', 0, " or LS" }, { 'A', 0, " or LS" }, { VK_UP, 0, "" }, { -2, 0, " or RT" }, { -3, 0, " or LT" },
         { -6, 0, " or RB" }, { -7, 0, " or LB" }, { 'I', 0, " or D-pad Up" }, { 'F', 0, " or R3" },
-        { VK_SHIFT, 0, " or L3" }, { 'Q', 0, "" }, { '1', 0, "" }, { -4, 0, "" },
+        { VK_SHIFT, 0, " or L3" }, { 'Q', 0, "" }, { '1', 0, "" }, { '0', 0, " or hold X" }, { VK_NEXT, 0, " or hold B" }, { VK_PRIOR, 0, "" },
+        { 'K', 0, " or Back+A" }, { VK_F9, 0, " or Back+LB" }, { 'O', 0, " or Back" }, { 'G', 0, "" },
+        { 'Q', 0x65636172, " or A" }, { 'Z', 0x65636172, " or B" }, { VK_SPACE, 0x65636172, " or X" }, { VK_F10, 0x65636172, " or Back+RB" }, { -4, 0, "" },
         { 'W', 0x65636172, " or RT" }, { 'S', 0x65636172, " or LT" }, { 'A', 0x65636172, " or LS" },
         { -2, 0x65636172, " or RB" }, { VK_RETURN, 0x65636172, " or Y" } };
     int (*Name)(int, char *) = (void *)GetProcAddress((HMODULE)V, "?kmGetHardkeyName@@YAHHPAD@Z");
@@ -325,6 +449,7 @@ int main(int argc, char **argv)
     V = (BYTE *)LoadLibraryA("vital.dll");
     if (!V) { printf("vital.dll not loaded (%lu)\n", GetLastError()); return 2; }
     char where[MAX_PATH]; GetModuleFileNameA(px, where, MAX_PATH); printf("proxy: %s\n", where);
+    if (!LoadLibraryA("game.dll")) printf("game.dll not loaded (%lu)\n", GetLastError());
     KeyState = (void *)GetProcAddress((HMODULE)V, "?kmGetKeyState@@YAMHH@Z");
     Enable = (void *)GetProcAddress((HMODULE)V, "kmEnable");
     Disable = (void *)GetProcAddress((HMODULE)V, "kmDisable");
@@ -396,9 +521,9 @@ int main(int argc, char **argv)
     Check("triggers release", *(int *)(V + RVA_BTN) == 0, "bits=%.0f (want %.0f)", *(int *)(V + RVA_BTN), 0);
 
     static const struct { WORD b; int vk; const char *n; } keys[] = {
-        { XINPUT_GAMEPAD_A, VK_SPACE, "A = Space" }, { XINPUT_GAMEPAD_B, 'C', "B = C" },
-        { XINPUT_GAMEPAD_X, 'R', "X = R" }, { XINPUT_GAMEPAD_Y, VK_RETURN, "Y = Enter" },
-        { XINPUT_GAMEPAD_BACK, 'O', "Back = O" }, { XINPUT_GAMEPAD_START, VK_ESCAPE, "Start = Esc" },
+        { XINPUT_GAMEPAD_A, VK_SPACE, "A = Space" },
+        { XINPUT_GAMEPAD_Y, VK_RETURN, "Y = Enter" },
+        { XINPUT_GAMEPAD_START, VK_ESCAPE, "Start = Esc" },
         { XINPUT_GAMEPAD_LEFT_THUMB, VK_SHIFT, "L3 = Shift" }, { XINPUT_GAMEPAD_RIGHT_THUMB, 'F', "R3 = F" },
         { XINPUT_GAMEPAD_DPAD_UP, 'I', "D-pad up = I" }, { XINPUT_GAMEPAD_DPAD_DOWN, 'M', "D-pad down = M" },
         { XINPUT_GAMEPAD_DPAD_LEFT, VK_F7, "D-pad left = F7" }, { XINPUT_GAMEPAD_DPAD_RIGHT, VK_F8, "D-pad right = F8" },
@@ -416,6 +541,7 @@ int main(int argc, char **argv)
     }
 
     TestVehicle(kW, kD);
+    TestTapHold();
     TestNames();
     TestStale();
     TestMenu();

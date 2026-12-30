@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Boiling Point controller layout</title>
+<style>
+html,body{margin:0;background:#191d17}
+svg{display:block;font-family:"Segoe UI",Arial,sans-serif}
+.t{fill:#f1eddf;font-size:21px;font-weight:600}
+.s{fill:#aeb3a2;font-size:17px}
+.h{fill:#f2a541;font-size:18px;font-weight:600}
+.k{fill:#f1eddf;font-size:17px;font-weight:700;text-anchor:middle}
+.r{fill:#f1eddf;font-size:19px}
+.line{fill:none;stroke:#8b917e;stroke-width:1.6}
+</style></head><body><svg id="c" xmlns="http://www.w3.org/2000/svg" width="1600" height="1200" viewBox="0 0 1600 1200"></svg>
+<script>
+// Source of controller-layout.png. Matches the defaults in src\controller.ini.
+const out = [];
+const add = s => out.push(s);
+const text = (x, y, s, c, a) => add(`<text x="${x}" y="${y}" class="${c}"${a ? ` text-anchor="${a}"` : ''}>${s}</text>`);
+const col = { A: '#7cc06a', B: '#e2665a', X: '#6aa5e0', Y: '#e8c34f' };
+
+add('<rect width="1600" height="1200" fill="#191d17"/>');
+text(60, 62, 'Boiling Point: Road to Hell', 't" style="font-size:32px');
+text(60, 92, 'Xbox controller layout, mod version 1.3', 's" style="font-size:19px');
+
+// controller
+add('<rect x="592" y="150" width="96" height="60" rx="24" fill="#30362c" stroke="#5b6353" stroke-width="2"/>');
+add('<rect x="912" y="150" width="96" height="60" rx="24" fill="#30362c" stroke="#5b6353" stroke-width="2"/>');
+add('<path d="M585 222 Q590 194 690 192 L715 212 L575 240Z" fill="#434b3c" stroke="#5b6353" stroke-width="2"/>');
+add('<path d="M1015 222 Q1010 194 910 192 L885 212 L1025 240Z" fill="#434b3c" stroke="#5b6353" stroke-width="2"/>');
+add('<path d="M640 212 C720 202 880 202 960 212 C1040 222 1068 290 1092 400 C1116 512 1112 604 1056 610 C1002 615 968 545 930 520 C900 504 700 504 670 520 C632 545 598 615 544 610 C488 604 484 512 508 400 C532 290 560 222 640 212Z" fill="#2a3026" stroke="#6a7360" stroke-width="2.5"/>');
+const stick = (x, y) => add(`<circle cx="${x}" cy="${y}" r="42" fill="#1b1f19" stroke="#5b6353" stroke-width="2"/><circle cx="${x}" cy="${y}" r="29" fill="#454d3e" stroke="#7b8470" stroke-width="2"/>`);
+stick(640, 310); stick(882, 438);
+add('<path d="M702 398h32v24h24v32h-24v24h-32v-24h-24v-32h24z" fill="#454d3e" stroke="#7b8470" stroke-width="2" stroke-linejoin="round"/>');
+add('<circle cx="800" cy="258" r="21" fill="#454d3e" stroke="#7b8470" stroke-width="2"/>');
+for (const x of [752, 848]) add(`<circle cx="${x}" cy="310" r="12" fill="#454d3e" stroke="#7b8470" stroke-width="2"/>`);
+
+// leader lines, each ends on its button
+const L = (pts, x, y) => add(`<polyline class="line" points="${pts}"/><circle cx="${x}" cy="${y}" r="3.5" fill="#f1eddf"/>`);
+L('606,172 470,172 440,160 424,160', 606, 172);
+L('600,218 424,218', 600, 218);
+L('612,310 470,310 440,294 424,294', 612, 310);
+L('684,438 470,438 440,420 424,420', 684, 438);
+L('752,304 752,168 740,150', 752, 304);
+L('848,304 848,168 860,150', 848, 304);
+L('994,172 1130,172 1160,160 1176,160', 994, 172);
+L('1000,218 1176,218', 1000, 218);
+L('972,268 1130,268 1160,276 1176,276', 972, 268);
+L('1017,310 1130,310 1160,334 1176,334', 1010, 310);
+L('974,352 1120,352 1160,412 1176,412', 968, 352);
+L('910,332 910,384 1090,384 1140,470 1176,470', 910, 325);
+L('910,438 1070,438 1130,550 1176,550', 910, 438);
+
+const face = (x, y, b, r = 23) => add(`<circle cx="${x}" cy="${y}" r="${r}" fill="#1b1f19" stroke="${col[b]}" stroke-width="3"/><text x="${x}" y="${y + 6}" class="k" style="fill:${col[b]}">${b}</text>`);
+face(952, 268, 'Y'); face(952, 352, 'A'); face(910, 310, 'X'); face(994, 310, 'B');
+
+// labels: name, action, hold action
+const lab = (x, y, a, btn, act, hold) => {
+  text(x, y + 7, a === 'end' ? `${act}<tspan fill="#aeb3a2" font-weight="400" dx="12">${btn}</tspan>` : `<tspan fill="#aeb3a2" font-weight="400">${btn}</tspan><tspan dx="12">${act}</tspan>`, 't', a);
+  if (hold) text(x, y + 32, hold, 'h', a);
+};
+const lx = 412, rx = 1188;
+lab(lx, 160, 'end', 'LT', 'Zoom / aim');
+lab(lx, 218, 'end', 'LB', 'Previous weapon');
+lab(lx, 294, 'end', 'Left stick', 'Move');
+text(lx, 326, 'Press (L3): slow walk', 's', 'end');
+text(lx, 427, 'D-pad', 't" style="fill:#aeb3a2;font-weight:400', 'end');
+[['Up', 'Inventory'], ['Down', 'Map'], ['Left', 'Quick save'], ['Right', 'Quick load']].forEach(([d, a], i) =>
+  text(lx, 454 + i * 26, `<tspan fill="#f1eddf">${a}</tspan><tspan dx="10">${d}</tspan>`, 's', 'end'));
+text(736, 112, '<tspan fill="#aeb3a2" font-weight="400">Back</tspan><tspan dx="10">Objectives</tspan>', 't', 'end');
+text(736, 138, 'Hold: second layer, see below', 'h', 'end');
+text(864, 112, '<tspan fill="#aeb3a2" font-weight="400">Start</tspan><tspan dx="10">Menu</tspan>', 't');
+lab(rx, 160, '', 'RT', 'Fire');
+lab(rx, 218, '', 'RB', 'Next weapon');
+lab(rx, 276, '', 'Y', 'Open / use');
+lab(rx, 334, '', 'B', 'Crouch on / off', 'Hold: prone on / off');
+lab(rx, 412, '', 'A', 'Jump');
+lab(rx, 470, '', 'X', 'Reload', 'Hold: put weapon away');
+lab(rx, 550, '', 'Right stick', 'Look');
+text(rx, 582, 'Press (R3): flashlight', 's');
+text(800, 580, 'On foot', 't" style="font-size:25px', 'middle');
+
+// panels
+const panel = (x, title, sub, rows) => {
+  add(`<rect x="${x}" y="650" width="480" height="488" rx="14" fill="#23281f" stroke="#3d4537" stroke-width="1.5"/>`);
+  text(x + 26, 690, title, 't" style="font-size:24px');
+  text(x + 26, 716, sub, 's');
+  const step = 34.5;
+  rows.forEach(([b, a], i) => {
+    const y = 738 + step * (i + .5), w = b.length < 2 ? 32 : 116;
+    if (col[b]) face(x + 84, y, b, 14);
+    else add(`<rect x="${x + 26}" y="${y - 14}" width="${w}" height="28" rx="7" fill="#394134"/><text x="${x + 26 + w / 2}" y="${y + 6}" class="k" style="font-size:15px">${b}</text>`);
+    text(x + 164, y + 7, a, 'r');
+  });
+};
+panel(60, 'Hold Back and press', 'On foot and in vehicles', [
+  ['A', 'Phone'], ['B', 'Binoculars'], ['X', 'Ammo type'], ['Y', 'Notepad'],
+  ['LB', '1st person camera'], ['RB', '3rd person camera'], ['R3', 'Alternative camera'],
+  ['D-pad up', 'Hero parameters'], ['D-pad down', 'Mini map'], ['D-pad left', 'Sleep'], ['D-pad right', 'Time']]);
+panel(560, 'In vehicles', 'Other buttons work as on foot', [
+  ['RT', 'Accelerate'], ['LT', 'Brake / reverse'], ['Left stick', 'Steer'], ['A', 'Start engine / up'], ['B', 'Stop engine / down'],
+  ['X', 'Jump key'], ['L3', 'Reload'], ['RB', 'Fire'], ['LB', 'Zoom / aim']]);
+panel(1060, 'In menus', 'Also inventory, map and dialogs', [
+  ['Left stick', 'Move cursor'], ['D-pad', 'Move cursor slowly'], ['A', 'Left click'], ['B', 'Esc / back'],
+  ['X', 'Right click'], ['Y', 'Enter'], ['LB', 'Scroll down'], ['RB', 'Scroll up']]);
+text(60, 1174, 'Default layout. Holding takes 0.35 seconds. Buttons can be changed in controller.ini.', 's');
+document.getElementById('c').innerHTML = out.join('');
+</script></body></html>

@@ -29,7 +29,8 @@
 
 /* ---- configuration ----------------------------------------------------- */
 
-enum { ACT_NONE, ACT_KEY, ACT_MOUSE, ACT_WHEEL };
+/* ACT_STANCE: code 1 = crouch on / off, 2 = prone on / off. */
+enum { ACT_NONE, ACT_KEY, ACT_MOUSE, ACT_WHEEL, ACT_STANCE };
 typedef struct { int type, code; } Action;
 
 enum { B_A, B_B, B_X, B_Y, B_LB, B_RB, B_LT, B_RT, B_BACK, B_START, B_L3, B_R3,
@@ -41,9 +42,9 @@ static const char *const kSection[MODE_COUNT] = { "Buttons", "Vehicle", "Menu" }
 
 /* Defaults per mode. NULL = same as [Buttons]. */
 static const struct { const char *name, *def[MODE_COUNT]; WORD mask; } kButtons[B_COUNT] = {
-    { "A", { "SPACE", NULL, "MOUSE1" }, XINPUT_GAMEPAD_A },
-    { "B", { "C", NULL, "ESC" }, XINPUT_GAMEPAD_B },
-    { "X", { "R", NULL, "MOUSE2" }, XINPUT_GAMEPAD_X },
+    { "A", { "SPACE", "Q", "MOUSE1" }, XINPUT_GAMEPAD_A },
+    { "B", { "CROUCH", "Z", "ESC" }, XINPUT_GAMEPAD_B },
+    { "X", { "R", "SPACE", "MOUSE2" }, XINPUT_GAMEPAD_X },
     { "Y", { "ENTER", NULL, "ENTER" }, XINPUT_GAMEPAD_Y },
     { "LB", { "WHEELDOWN", "MOUSE2", "WHEELDOWN" }, XINPUT_GAMEPAD_LEFT_SHOULDER },
     { "RB", { "WHEELUP", "MOUSE1", "WHEELUP" }, XINPUT_GAMEPAD_RIGHT_SHOULDER },
@@ -51,7 +52,7 @@ static const struct { const char *name, *def[MODE_COUNT]; WORD mask; } kButtons[
     { "RT", { "MOUSE1", "NONE", "NONE" }, 0 },
     { "Back", { "O", NULL, "O" }, XINPUT_GAMEPAD_BACK },
     { "Start", { "ESC", NULL, "ESC" }, XINPUT_GAMEPAD_START },
-    { "L3", { "SHIFT", NULL, "NONE" }, XINPUT_GAMEPAD_LEFT_THUMB },
+    { "L3", { "SHIFT", "R", "NONE" }, XINPUT_GAMEPAD_LEFT_THUMB },
     { "R3", { "F", NULL, "NONE" }, XINPUT_GAMEPAD_RIGHT_THUMB },
     { "DpadUp", { "I", NULL, "NONE" }, XINPUT_GAMEPAD_DPAD_UP },
     { "DpadDown", { "M", NULL, "NONE" }, XINPUT_GAMEPAD_DPAD_DOWN },
@@ -59,11 +60,18 @@ static const struct { const char *name, *def[MODE_COUNT]; WORD mask; } kButtons[
     { "DpadRight", { "F8", NULL, "NONE" }, XINPUT_GAMEPAD_DPAD_RIGHT },
 };
 
+/* On foot: what a button does when held for HoldTime. NULL = nothing special. */
+static const char *const kHold[B_COUNT] = { [B_X] = "0", [B_B] = "PRONE" };
+/* While Back is held, on foot and in vehicles. NULL = the button's normal action. */
+static const char *const kLayer[B_COUNT] = {
+    [B_A] = "K", [B_B] = "B", [B_X] = "V", [B_Y] = "L", [B_LB] = "F9", [B_RB] = "F10", [B_R3] = "F11",
+    [B_UP] = "P", [B_DOWN] = "TAB", [B_LEFT] = "J", [B_RIGHT] = "H" };
+
 typedef struct {
-    int enabled, analogMove, invertY, log, menuCursor, vehicleTriggers, prompts;
+    int enabled, analogMove, invertY, log, menuCursor, vehicleTriggers, prompts, backLayer;
     float lookX, lookY, lookCurve, dzLeft, dzRight, trigger, moveCurve, strafeScale;
-    float cursorSpeed, dpadSpeed, dzTrigger;
-    Action map[MODE_COUNT][B_COUNT];
+    float cursorSpeed, dpadSpeed, dzTrigger, holdTime;
+    Action map[MODE_COUNT][B_COUNT], hold[B_COUNT], layer[B_COUNT];
 } Config;
 
 static Config g_cfg;                    /* guarded by g_lock */
@@ -98,7 +106,7 @@ static Action ParseAction(const char *s)
         { "PAGEUP", ACT_KEY, VK_PRIOR }, { "PAGEDOWN", ACT_KEY, VK_NEXT },
         { "HOME", ACT_KEY, VK_HOME }, { "END", ACT_KEY, VK_END },
         { "INSERT", ACT_KEY, VK_INSERT }, { "DELETE", ACT_KEY, VK_DELETE },
-        { "PAUSE", ACT_KEY, VK_PAUSE },
+        { "PAUSE", ACT_KEY, VK_PAUSE }, { "CROUCH", ACT_STANCE, 1 }, { "PRONE", ACT_STANCE, 2 },
         { "NUMPLUS", ACT_KEY, VK_ADD }, { "NUMMINUS", ACT_KEY, VK_SUBTRACT },
     };
     Action a = { ACT_NONE, 0 };
@@ -155,6 +163,8 @@ static void LoadConfig(void)
     c.dpadSpeed   = IniF("CursorSpeedDpad", 0.35f, 0, 10);
     c.vehicleTriggers = IniF("VehicleTriggers", 1, 0, 1) != 0;
     c.prompts     = IniF("ButtonPrompts", 1, 0, 1) != 0;
+    c.backLayer   = IniF("BackLayer", 1, 0, 1) != 0;
+    c.holdTime    = IniF("HoldTime", 0.35f, 0.1f, 2);
     c.dzTrigger   = IniF("ThrottleDeadzone", 0.12f, 0, 0.9f);
     g_cfg.log = c.log;
     for (int i = 0; i < B_COUNT; i++)
@@ -165,6 +175,13 @@ static void LoadConfig(void)
             if (!def && !b[0]) c.map[m][i] = c.map[MODE_FOOT][i];
             else c.map[m][i] = ParseAction(b);
         }
+    for (int i = 0; i < B_COUNT; i++) {
+        char b[64];
+        IniStr("Hold", kButtons[i].name, kHold[i] ? kHold[i] : "NONE", b, sizeof b);
+        c.hold[i] = ParseAction(b);
+        IniStr("BackLayer", kButtons[i].name, kLayer[i] ? kLayer[i] : "NONE", b, sizeof b);
+        c.layer[i] = ParseAction(b);
+    }
     EnterCriticalSection(&g_lock);
     g_cfg = c;
     LeaveCriticalSection(&g_lock);
@@ -187,6 +204,8 @@ typedef int  (__cdecl *clGetFocus_t)(int);
 static kmEnable_t g_kmEnable;
 static kmGetFlag_t g_kmGetFlag;
 static clGetFocus_t g_clGetFocus;
+typedef int *(__cdecl *kmConvertKey_t)(int);
+static kmConvertKey_t g_kmConvertKey;   /* action number -> its key bindings */
 static BYTE **g_clEnt;                  /* cl_ent[id], the engine's entity table */
 #define KM_INPUT       0x01             /* game input on; every menu switches it off */
 #define KM_INVERTMOUSE 0x04
@@ -214,6 +233,7 @@ static void FindEngine(void)
     g_kmEnable   = (kmEnable_t)(void *)GetProcAddress(v, "kmEnable");
     g_clGetFocus = (clGetFocus_t)(void *)GetProcAddress(v, "clGetFocus");
     g_clEnt      = (BYTE **)(void *)GetProcAddress(v, "?cl_ent@@3PAPAVt_entity@@A");
+    g_kmConvertKey = (kmConvertKey_t)(void *)GetProcAddress(v, "?kmConvertKey@@YAPAUt_KeyItem@@H@Z");
     g_kmGetFlag  = (kmGetFlag_t)(void *)GetProcAddress(v, "kmGetFlag");
     if (!FixTextFit()) Log("text fitting code not recognised, no button names on the controls screen");
     HookKeyNames(v);
@@ -221,21 +241,48 @@ static void FindEngine(void)
     if (!g_clGetFocus || !g_clEnt) Log("clGetFocus or cl_ent not found, no vehicle mode");
 }
 
+static BOOL IsVehicle(DWORD type)
+{
+    switch (type) {
+        case TAG('e','c','a','r'): case TAG('e','t','n','k'): case TAG('n','t','n','k'):
+        case TAG('e','s','h','p'): case TAG('e','h','e','l'): case TAG('e','p','l','n'):
+        case TAG('e','s','a','m'): return TRUE;
+    }
+    return FALSE;
+}
+
+/* The game keeps the player's stance as a number: 0 standing, 1 crouched, 2 prone. "Prone"
+ * (Page Down) goes one down, "Upright" (Page Up) one up. "Crouch" (C) only works while it
+ * is held. The offset is the same in the clean game and the Unofficial Patch. */
+#define ENT_STANCE 0x1a1d5
+#define ID_CROUCH  0x0b
+#define ID_PRONE   0x2e
+#define ID_UPRIGHT 0x2f
+static volatile LONG g_stanceRead = -1; /* -1 = the player is not on foot */
+static volatile LONG g_keyCrouch = 'C', g_keyProne = VK_NEXT, g_keyUpright = VK_PRIOR;
+static volatile LONG g_polls;           /* counts the engine's input polls */
+
+static void ReadBinding(int id, volatile LONG *key)
+{
+    const int *k = g_kmConvertKey(id);
+    if (!k) return;
+    if (k[2] > 0 && k[2] < 256) *key = k[2];
+    else if (k[3] > 0 && k[3] < 256) *key = k[3];
+}
+
 /* Game thread only: entities can disappear while another thread looks at them.
- * Mounted guns ('evul', 'esam') are left out, they have nothing to drive. */
+ * The mounted gun ('evul') is left out, it has nothing to drive. */
 static void UpdateVehicle(void)
 {
-    LONG in = 0;
+    LONG in = 0, stance = -1;
     if (g_clGetFocus && g_clEnt) {
         int id = g_clGetFocus(FOCUS_INPUT);
         const BYTE *e = id > 0 ? g_clEnt[id] : NULL;
-        if (e) switch (*(const DWORD *)(e + ENT_TYPE)) {
-            case TAG('e','c','a','r'): case TAG('e','t','n','k'): case TAG('n','t','n','k'):
-            case TAG('e','s','h','p'): case TAG('e','h','e','l'): case TAG('e','p','l','n'):
-                in = 1;
-        }
+        if (e) in = IsVehicle(*(const DWORD *)(e + ENT_TYPE));
+        if (e && *(const DWORD *)(e + ENT_TYPE) == TAG('p','l','a','y') && e[ENT_STANCE] <= 2) stance = e[ENT_STANCE];
     }
     g_inVehicle = in;
+    g_stanceRead = stance;
 }
 
 static int GameMode(const Config *c)
@@ -255,19 +302,22 @@ static BYTE *g_keyList;                 /* the engine's actions, 0x40 bytes each
 static volatile LONG g_padOn;           /* a controller is connected */
 #define NAME_MAX 64                     /* text field on the controls screen */
 
-static const char *PadName(int code, int mode)
+/* Writes the button for a key: "A", "hold X" or "Back+A". Empty if there is none. */
+static void PadName(int code, int mode, char *out, int size)
 {
     static const char *const names[B_COUNT] = {
         "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "Back", "Start", "L3", "R3",
         "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right" };
-    const char *found = NULL;
+    const char *found = NULL, *how = "";
     Action a = { ACT_KEY, code };
     int move = 0;                       /* 1 forward, 2 back, 0x28 left, 0x29 right */
+    int stance = code == g_keyCrouch ? 1 : code == g_keyProne ? 2 : 0;
 
-    if (code == -1 || code == 0) return NULL;
+    out[0] = 0;
+    if (code == -1 || code == 0) return;
     if (code <= -2 && code >= -4) { a.type = ACT_MOUSE; a.code = -2 - code; }
     else if (code == -6 || code == -7) { a.type = ACT_WHEEL; a.code = code == -6 ? 1 : -1; }
-    else if (code < 0) return NULL;
+    else if (code < 0) return;
 
     EnterCriticalSection(&g_lock);
     if (g_cfg.enabled && g_cfg.prompts) {
@@ -275,13 +325,30 @@ static const char *PadName(int code, int mode)
         else for (const int *k = (const int *)g_keyList; k && k[0]; k += 0x10)
             if (k[2] == code && (k[0] == 1 || k[0] == 2 || k[0] == 0x28 || k[0] == 0x29)) move = k[0];
         if (move) found = mode == MODE_VEHICLE && move <= 2 ? (move == 1 ? "RT" : "LT") : "LS";
-        for (int i = 0; i < B_COUNT && !found; i++)
-            if (g_cfg.map[mode][i].type == a.type && g_cfg.map[mode][i].code == a.code) found = names[i];
+        const Action *maps[] = { g_cfg.map[mode], mode == MODE_FOOT ? g_cfg.hold : NULL, g_cfg.backLayer ? g_cfg.layer : NULL };
+        static const char *const prefix[] = { "", "hold ", "Back+" };
+        for (int m = 0; m < 3 && !found; m++)
+            for (int i = 0; i < B_COUNT && maps[m] && !found; i++) {
+                const Action b = maps[m][i];
+                if (m == 2 && i == B_BACK) continue;
+                if ((b.type == a.type && b.code == a.code) || (stance && b.type == ACT_STANCE && b.code == stance)) { found = names[i]; how = prefix[m]; }
+            }
     }
     LeaveCriticalSection(&g_lock);
-    return found;
+    if (found) snprintf(out, size, "%s%s", how, found);
 }
 
+/* The help text for a vehicle is made while the player is still getting in. Its caller,
+ * tutorialShow(type), knows which vehicle it is about. */
+static int (__cdecl *g_tutorialShow)(DWORD);
+static DWORD g_tutorial;
+static int __cdecl TutorialHook(DWORD type)
+{
+    g_tutorial = type;
+    int r = g_tutorialShow(type);
+    g_tutorial = 0;
+    return r;
+}
 /* The controls screen shrinks a key name until it fits its column: scale *= sqrt(fit),
  * until fit >= 1. Rounding can leave fit just below 1 for good, and the game hangs.
  * The game's own names seldom need shrinking, "Left Mouse Button or RT" does. Let the
@@ -326,11 +393,12 @@ static int __cdecl KeyNameHook(int code, char *out)
         if (!g_fitFixed) return r;      /* a longer name could hang the game */
     } else {
         UpdateVehicle();
-        if (g_cfg.vehicleTriggers && g_inVehicle) mode = MODE_VEHICLE;
+        if (g_cfg.vehicleTriggers && (g_inVehicle || IsVehicle(g_tutorial))) mode = MODE_VEHICLE;
     }
-    const char *pad = PadName(code, mode);
+    char pad[32];
+    PadName(code, mode, pad, sizeof pad);
     int n = lstrlenA(out);
-    if (pad && n + 4 + lstrlenA(pad) < NAME_MAX) {
+    if (pad[0] && n + 4 + lstrlenA(pad) < NAME_MAX) {
         lstrcpyA(out + n, " or ");
         lstrcpyA(out + n + 4, pad);
     }
@@ -338,30 +406,38 @@ static int __cdecl KeyNameHook(int code, char *out)
     return r;
 }
 
-/* Redirects the function in memory. Its first two instructions are exactly the five
- * bytes a jump needs; if they differ, this is another engine version: leave it. */
-static void HookKeyNames(HMODULE vital)
+/* Redirects a function in memory. Its first instructions must be exactly the five bytes
+ * a jump needs; if they differ, this is another engine version: leave it alone.
+ * Returns a way to call the original. */
+static void *Redirect(BYTE *f, const char *expect, void *to)
 {
-    static const BYTE expect[5] = { 0x8b, 0x4c, 0x24, 0x04, 0x56 };  /* mov ecx,[esp+4]; push esi */
     DWORD old;
-    if (g_keyName) return;
-    BYTE *f = (BYTE *)(void *)GetProcAddress(vital, "?kmGetHardkeyName@@YAHHPAD@Z");
-    g_keyList = (BYTE *)(void *)GetProcAddress(vital, "?KeyList@@3PAUt_KeyItem@@A");
-    if (!f || memcmp(f, expect, 5)) { Log("key name function not recognised, no button names"); return; }
+    if (!f || memcmp(f, expect, 5)) return NULL;
     BYTE *t = VirtualAlloc(NULL, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-    if (!t) return;
+    if (!t) return NULL;
     memcpy(t, f, 5);
     t[5] = 0xe9;
     *(LONG *)(t + 6) = (LONG)((f + 5) - (t + 10));
-    if (!VirtualProtect(f, 5, PAGE_EXECUTE_READWRITE, &old)) { VirtualFree(t, 0, MEM_RELEASE); return; }
-    g_keyName = (KeyName_t)(void *)t;
+    if (!VirtualProtect(f, 5, PAGE_EXECUTE_READWRITE, &old)) { VirtualFree(t, 0, MEM_RELEASE); return NULL; }
     f[0] = 0xe9;
-    *(LONG *)(f + 1) = (LONG)((BYTE *)(void *)KeyNameHook - (f + 5));
+    *(LONG *)(f + 1) = (LONG)((BYTE *)to - (f + 5));
     VirtualProtect(f, 5, old, &old);
     FlushInstructionCache(GetCurrentProcess(), f, 5);
-    Log("button names active");
+    return t;
 }
 
+static void HookKeyNames(HMODULE vital)
+{
+    HMODULE game = GetModuleHandleA("game.dll");
+    if (g_keyName) return;
+    g_keyList = (BYTE *)(void *)GetProcAddress(vital, "?KeyList@@3PAUt_KeyItem@@A");
+    /* mov ecx,[esp+4]; push esi */
+    g_keyName = (KeyName_t)Redirect((BYTE *)(void *)GetProcAddress(vital, "?kmGetHardkeyName@@YAHHPAD@Z"), "\x8b\x4c\x24\x04\x56", (void *)KeyNameHook);
+    Log(g_keyName ? "button names active" : "key name function not recognised, no button names");
+    /* mov eax,0x1000 */
+    if (game) g_tutorialShow = (int (__cdecl *)(DWORD))Redirect((BYTE *)(void *)GetProcAddress(game, "tutorialShow"), "\xb8\x00\x10\x00\x00", (void *)TutorialHook);
+    if (!g_tutorialShow) Log("help text function not recognised, vehicle help may show the buttons on foot");
+}
 /* ---- controller thread ------------------------------------------------- */
 
 typedef DWORD (WINAPI *XInputGetState_t)(DWORD, XINPUT_STATE *);
@@ -475,8 +551,97 @@ static void Stick(SHORT sx, SHORT sy, float dz, float curve, float *ox, float *o
     *oy = y / m * r;
 }
 
+/* ---- taps, holds and the Back layer ---- */
+
+/* Short key presses the mod makes by itself, one after another. The engine must see
+ * each press and each release, so every phase lasts at least two of its polls. */
+static Action g_queue[8];
+static int g_queued, g_phase;           /* phase: 0 = start next, 1 = down, 2 = gap */
+static DWORD g_phaseTime;
+static LONG g_phasePoll;
+
+static void Tap(Action a)
+{
+    if (a.type != ACT_NONE && g_queued < (int)(sizeof g_queue / sizeof *g_queue)) g_queue[g_queued++] = a;
+}
+
+static void RunQueue(BYTE *want, int *mouse, int *wheel)
+{
+    DWORD now = GetTickCount(), t = now - g_phaseTime;
+    BOOL seen = (g_polls - g_phasePoll >= 2 && t >= 30) || t >= 250;
+    if (!g_queued) return;
+    if (g_phase == 0 || seen) {
+        if (g_phase == 2) {
+            memmove(g_queue, g_queue + 1, --g_queued * sizeof *g_queue);
+            g_phase = 0;
+            if (!g_queued) return;
+        }
+        g_phase++;
+        g_phaseTime = now; g_phasePoll = g_polls;
+        if (g_phase == 1 && g_queue[0].type == ACT_WHEEL) *wheel += g_queue[0].code;
+    }
+    if (g_phase != 1) return;
+    if (g_queue[0].type == ACT_KEY) want[g_queue[0].code & 255] = 1;
+    if (g_queue[0].type == ACT_MOUSE) *mouse |= 1 << g_queue[0].code;
+}
+
+static int g_stance;                    /* where the last change should have led */
+static int g_blind, g_misses;           /* the stance read from the game never follows */
+static struct { int on, before; DWORD t; } g_check;
+
+/* Did the game do what the key presses asked for? If the number we read twice does not
+ * move at all, stop trusting it and count ourselves. */
+static void CheckStance(void)
+{
+    LONG read = g_stanceRead;
+    if (g_blind && read > 0) { g_blind = g_misses = 0; Log("stance readable again"); }
+    if (g_queued) g_check.t = GetTickCount();
+    if (!g_check.on || g_queued || GetTickCount() - g_check.t < 400) return;
+    g_check.on = 0;
+    if (read < 0 || g_blind) return;
+    if (read == g_stance) g_misses = 0;
+    else if (read == g_check.before && ++g_misses >= 2) { g_blind = 1; Log("stance cannot be read, counting instead"); }
+}
+
+static void ChangeStance(int kind)
+{
+    const Action down = { ACT_KEY, g_keyProne }, up = { ACT_KEY, g_keyUpright };
+    LONG read = g_stanceRead;
+    BOOL sure = !g_blind && read >= 0;
+    if (g_queued) return;               /* still busy with the previous one */
+    int from = sure ? (int)read : g_stance;
+    int to = kind == 2 ? (from == 2 ? 0 : 2) : (from == 1 ? 0 : 1);
+    int steps = to - from;
+    if (!sure && to != 1) steps = to ? 2 : -2;  /* the game stops at the ends */
+    Log("stance %d -> %d%s", from, to, sure ? "" : " (counted)");
+    for (; steps > 0; steps--) Tap(down);
+    for (; steps < 0; steps++) Tap(up);
+    g_stance = to;
+    g_check.on = 1; g_check.before = (int)read; g_check.t = GetTickCount();
+}
+
+enum { S_NONE, S_WAIT, S_ACT };         /* S_WAIT: tap or hold, not known yet */
+static struct { int state; Action act, hold; DWORD t; } g_btn[B_COUNT];
+static BOOL g_layerUsed;
+
+static void Start(int i, Action a, int *wheel)
+{
+    g_btn[i].act = a;
+    g_btn[i].state = S_ACT;
+    if (a.type == ACT_WHEEL) *wheel += a.code;
+    if (a.type == ACT_STANCE) ChangeStance(a.code);
+}
+
+static void ForgetButtons(void)
+{
+    ZeroMemory(g_btn, sizeof g_btn);
+    g_queued = g_phase = 0;
+    g_check.on = 0;
+}
+
 static void Neutral(void)
 {
+    ForgetButtons();
     BYTE none[256] = { 0 };
     ApplyKeys(none);
     ApplyClicks(0);
@@ -523,24 +688,52 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
     if (mode != last) {
         Log("mode: %s", kModeName[mode]);
         for (int i = 0; i < B_COUNT; i++) held[i] = 2;
+        ForgetButtons();
         last = mode;
     }
     Stick(p->sThumbLX, p->sThumbLY, c.dzLeft, mode == MODE_MENU ? c.lookCurve : c.moveCurve, &lx, &ly);
     Stick(p->sThumbRX, p->sThumbRY, c.dzRight, c.lookCurve, &rx, &ry);
 
+    const DWORD now = GetTickCount();
+    const BOOL useLayer = c.backLayer && mode != MODE_MENU;
+    const BOOL layer = useLayer && (p->wButtons & XINPUT_GAMEPAD_BACK) && held[B_BACK] != 2;
     for (int i = 0; i < B_COUNT; i++) {
         BOOL on = i == B_LT ? p->bLeftTrigger >= c.trigger * 255
                 : i == B_RT ? p->bRightTrigger >= c.trigger * 255
                 : (p->wButtons & kButtons[i].mask) != 0;
-        const Action a = c.map[mode][i];
-        if (on && held[i] != 2) switch (a.type) {
-            case ACT_KEY:   want[a.code & 255] = 1; break;
-            case ACT_MOUSE: mouse |= 1 << a.code; break;
-            case ACT_WHEEL: if (!held[i]) wheel += a.code; break;
+        if (on && !held[i]) {           /* just pressed: this decides what it does until released */
+            g_btn[i].t = now;
+            g_btn[i].act = c.map[mode][i];
+            g_btn[i].hold.type = ACT_NONE;
+            if (useLayer && i == B_BACK) {
+                g_btn[i].state = S_WAIT;
+                g_layerUsed = FALSE;
+            } else {
+                BOOL special = layer && c.layer[i].type != ACT_NONE;
+                if (layer) g_layerUsed = TRUE;
+                if (!special && mode == MODE_FOOT) g_btn[i].hold = c.hold[i];
+                if (g_btn[i].hold.type != ACT_NONE) g_btn[i].state = S_WAIT;
+                else Start(i, special ? c.layer[i] : c.map[mode][i], &wheel);
+            }
+        }
+        if (on && held[i] != 2) {
+            if (g_btn[i].state == S_WAIT && g_btn[i].hold.type != ACT_NONE && now - g_btn[i].t >= c.holdTime * 1000)
+                Start(i, g_btn[i].hold, &wheel);
+            if (g_btn[i].state == S_ACT && g_btn[i].act.type == ACT_KEY) want[g_btn[i].act.code & 255] = 1;
+            if (g_btn[i].state == S_ACT && g_btn[i].act.type == ACT_MOUSE) mouse |= 1 << g_btn[i].act.code;
+        }
+        if (!on) {
+            if (held[i] == 1 && g_btn[i].state == S_WAIT) {     /* it was a tap */
+                if (i == B_BACK && (g_layerUsed || now - g_btn[i].t >= 500)) ;
+                else if (g_btn[i].act.type == ACT_STANCE) ChangeStance(g_btn[i].act.code);
+                else Tap(g_btn[i].act);
+            }
+            g_btn[i].state = S_NONE;
         }
         held[i] = !on ? 0 : held[i] == 2 ? 2 : 1;
     }
-
+    RunQueue(want, &mouse, &wheel);
+    CheckStance();
     if (mode == MODE_MENU) {
         FreeStuck();
         float x = lx * c.cursorSpeed, y = -ly * c.cursorSpeed;
@@ -731,6 +924,11 @@ static HRESULT WINAPI M_GetState(IDirectInputDeviceA *t, DWORD cb, LPVOID out)
     HRESULT hr = R(t)->lpVtbl->GetDeviceState(R(t), cb, out);
     if (cb < sizeof(DIMOUSESTATE)) return hr;
     UpdateVehicle();                    /* the engine polls the mouse every frame */
+    if (!(InterlockedIncrement(&g_polls) & 63) && g_kmConvertKey) {     /* the player can rebind keys */
+        ReadBinding(ID_CROUCH, &g_keyCrouch);
+        ReadBinding(ID_PRONE, &g_keyProne);
+        ReadBinding(ID_UPRIGHT, &g_keyUpright);
+    }
     FreeStaleKeys();
     Diagnose();
     /* The engine ignores hr and would use uninitialised stack on failure. */
@@ -943,7 +1141,7 @@ static void StartOnce(void)
     DeleteFileA(g_logPath);
     IniChanged();
     LoadConfig();
-    Log("Boiling Point controller mod 1.2.1");
+    Log("Boiling Point controller mod 1.3");
 #ifdef BPC_TEST
     extern DWORD WINAPI TestXInput(DWORD, XINPUT_STATE *);
     g_xinput = TestXInput;

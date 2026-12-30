@@ -25,11 +25,22 @@ The mod follows what the game is doing and switches by itself:
 | Mode | Active when | Difference |
 | --- | --- | --- |
 | On foot | normal play | the `[Buttons]` layout |
-| Vehicle | the player's input goes to a car, tank, boat, helicopter or plane | RT forward, LT backward, RB fire, LB right mouse button, stick only steers |
+| Vehicle | the player's input goes to a car, tank, boat, helicopter or plane | RT forward, LT backward, RB fire, LB right mouse button, A start engine / up, B stop engine / down, X jump key, L3 reload, stick only steers |
 | Menu | the engine has switched game input off (menu, inventory, map, dialogs) | left stick / D-pad move the cursor, A left click, B Esc, X right click, LB / RB scroll |
 
 `MenuCursor=0` and `VehicleTriggers=0` in `controller.ini` switch these off.
 `controller.log` records every mode change, useful if a screen is not recognised.
+
+## Holding buttons
+
+| Setting in `controller.ini` | What it does |
+| --- | --- |
+| `[Hold]` | On foot, holding a button for `HoldTime` does something else. Default: hold X puts the weapon away, hold B goes prone. The normal action then comes when you let go. |
+| `[BackLayer]` | Hold Back and press another button: phone (A), binoculars (B), ammo type (X), notepad (Y), cameras (LB, RB, R3), hero parameters, mini map, sleep, time (D-pad up, down, left, right). A tap on Back still opens the objectives. `BackLayer=0` switches it off. |
+
+`CROUCH` and `PRONE` are made by the mod. The game's crouch key only works while it is held, so the mod uses
+the game's prone and upright keys instead, which go one step down or up (standing, crouched, prone). It reads
+the current stance from the player object; if that does not work it keeps count itself.
 
 ## How it works
 
@@ -55,7 +66,7 @@ dependencies and `GAME.INI` to `build\test` first, then run
 
 With `ButtonPrompts=1` the mod adds the controller button wherever the game shows a key name: the controls
 screen and the help popups ("Space or A"). It redirects `kmGetHardkeyName` in `vital.dll` in memory. Help texts
-use the vehicle buttons while driving; the controls screen always shows the buttons on foot. LS = left stick.
+use the vehicle buttons for vehicles (`tutorialShow` in `game.dll` is redirected too, to know which vehicle a text is about); the controls screen always shows the buttons on foot. LS = left stick.
 
 The controls screen of `Xenus.exe` can hang while shrinking a long key name to its column. `FixTextFit` patches
 that loop in memory. If the code is not recognised, names on that screen stay unchanged. `test\fit.c` reproduces

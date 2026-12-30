@@ -1,0 +1,17 @@
+# Build output. Also holds copies of the game's own files for testing: never commit those.
+/build/
+# Compiler (w64devkit), downloaded separately
+/tools/
+# Packaged versions, these belong under GitHub Releases
+/release/
+
+# Game files and logs, wherever they end up
+*.dll
+*.dlv
+*.exe
+*.exe.*
+*.ann
+GAME.INI
+controller.log
+debug.out
+.claude/
