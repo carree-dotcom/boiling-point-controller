@@ -91,3 +91,8 @@ use the vehicle buttons for vehicles (`tutorialShow` in `game.dll` is redirected
 The controls screen of `Xenus.exe` can hang while shrinking a long key name to its column. `FixTextFit` patches
 that loop in memory. If the code is not recognised, names on that screen stay unchanged. `test\fit.c` reproduces
 the hang with the real code (needs a copy of `Xenus.exe` in the test folder).
+
+## License
+
+[MIT](LICENSE), for the mod's own code and files, including the earlier versions in this repo. *Boiling Point: Road to
+Hell* and its files belong to their owners and are not part of this repo. This is an unofficial fan mod.
