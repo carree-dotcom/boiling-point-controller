@@ -46,10 +46,10 @@ The mod follows what the game is doing and switches by itself:
 | `[BackLayer]` | Hold Back and press another button: phone (A), binoculars (B), ammo type (X), notepad (Y), cameras (LB, RB, R3), hero parameters, mini map, sleep, time (D-pad up, down, left, right). A tap on Back still opens the objectives. `BackLayer=0` switches it off. |
 
 `CROUCH` and `PRONE` are made by the mod. The game's crouch key only works while it is held, so the mod uses
-the game's prone and upright keys instead, which go one step down or up (standing, crouched, prone). It tries
-to read the current stance from the player object, but in the real game that number does not follow (seen in the log of
-2026-12-31), so after two presses it keeps count itself. If you also crouch with the keyboard, or load a save, B can be
-one step off until you press it again.
+the game's prone and upright keys instead, which go one step down or up (standing, crouched, prone). It reads
+the current stance from the player that the game simulates (`sv_ent` in `vital.dll`), so it also follows the keyboard and
+loaded saves. The drawn player (`cl_ent`) never gets the stance. If the stance cannot be read, the mod counts its own
+presses, and the log says so.
 
 ## How it works
 
