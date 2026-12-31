@@ -290,6 +290,49 @@ static void Stance(const char *n, int ms, int want)
     Check(s, g_real == want, "stance=%.0f (want %.0f)", g_real, want);
 }
 
+/* The list of things to take, in the real game.dll. */
+static void Loot(int container, int all)
+{
+    BYTE *f = (BYTE *)GetModuleHandleA("game.dll") + 0xbfe20;
+    BYTE *e = *(BYTE **)(f + 17);
+    ZeroMemory(e, 144);
+    *(WORD *)e = 1; *(DWORD *)(e + 8) = container != 0;
+    if (all) { *(WORD *)(e + 12) = 12; *(DWORD *)(e + 20) = 1; }
+    **(WORD **)(f + 3) = (WORD)container;
+    Frames(80);
+}
+
+static void TestLoot(void)
+{
+    const WORD Y = XINPUT_GAMEPAD_Y;
+    int (*Name)(int, char *) = (void *)GetProcAddress((HMODULE)V, "?kmGetHardkeyName@@YAHHPAD@Z");
+    char s[80] = "";
+    Focus(0x706c6179); Loot(0, 0);
+    Press("nothing to take: holding Y = use, once", 0, Y, 700, VK_RETURN, 0);
+    Pad(Y, 0, 0, 0, 0, 0, 0); Frames(100);
+    Check("nothing to take: Y is down at once (TNT)", GetAsyncKeyState(VK_RETURN) & 0x8000, "", 0, 0);
+    Pad(0, 0, 0, 0, 0, 0, 0); Frames(200);
+    Loot(5, 1);
+    Press("list open: tap Y = search", 0, Y, 80, VK_RETURN, 0);
+    Press("list open: hold Y = take all once, no search", 0, Y, 1200, VK_F12, 0);
+    ZeroMemory(g_down, sizeof g_down);
+    float seen = 0; KeyState(0x9e, 2);
+    Pad(Y, 0, 0, 0, 0, 0, 0);
+    for (double t = Now() + 0.7; Now() < t; ) { Pump(); Poll(0.016f); float k = KeyState(0x9e, 2); if (k > seen) seen = k; Sleep(5); }
+    Pad(0, 0, 0, 0, 0, 0, 0); Frames(300);
+    Check("the game sees its take all action", seen > 0, "%.2f", seen, 0);
+    Press("list open: Back+Y = notepad", XINPUT_GAMEPAD_BACK, Y, 700, 'L', 0);
+    Loot(5, 0); Press("list without take all: holding Y = use", 0, Y, 700, VK_RETURN, 0);
+    Loot(5, 1); Pad(Y, 0, 0, 0, 0, 0, 0); ZeroMemory(g_down, sizeof g_down); Frames(100); Loot(0, 0); Frames(600);
+    Pad(0, 0, 0, 0, 0, 0, 0); Frames(300);
+    Check("list closes while holding: no take all", !g_down[VK_F12], "f12=%.0f", g_down[VK_F12], 0);
+    Loot(5, 1); Focus(0x65636172); Frames(100);
+    Press("in a car: holding Y = use", 0, Y, 700, VK_RETURN, 0);
+    Focus(0x706c6179); Loot(0, 0);
+    Name(VK_F12, s); Check("name of F12 has the button", strstr(s, " or hold Y") != NULL, "", 0, 0); printf("      \"%s\"\n", s);
+    Focus(0); Frames(60);
+}
+
 static void TestTapHold(void)
 {
     const WORD BK = XINPUT_GAMEPAD_BACK;
@@ -528,11 +571,15 @@ int main(int argc, char **argv)
 
     GetFullPathNameA("GAME.INI", MAX_PATH, ini, NULL);
     ((void (*)(void))(V + 0x55880))();  /* the engine's list allocator, normally set up at startup */
+    /* The game itself adds its actions to the engine's 17. The tests need one: take all, on F12. */
+    int *item = (int *)(V + 0xad358);
+    while (item[0]) item += 16;
+    item[0] = 0x9e; item[1] = (int)"TakeAll"; item[2] = VK_F12; item[3] = -1; item[4] = 0;
     Init(ini);
     Enable(2);                          /* mouse on, as during gameplay */
     Pad(0, 0, 0, 0, 0, 0, 0); Sleep(300);
 
-    if (argc > 2) { TestTalkMode(); TestMapMode(px); printf("\n%d failure(s), conversation and map tests only\n", g_fail); ExitProcess(g_fail ? 1 : 0); }
+    if (argc > 2) { TestLoot(); TestTalkMode(); TestMapMode(px); printf("\n%d failure(s), loot, conversation and map tests only\n", g_fail); ExitProcess(g_fail ? 1 : 0); }
 
     Run(60, 0.7);
     printf("      idle detail:"); for (int i = 0; i < NID; i++) printf(" %x=%.3f", ids[i], acc[i]); puts("");
@@ -603,6 +650,7 @@ int main(int argc, char **argv)
 
     TestVehicle(kW, kD);
     TestTapHold();
+    TestLoot();
     TestNames();
     TestStale();
     TestMenu();

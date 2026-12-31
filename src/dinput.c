@@ -29,8 +29,9 @@
 
 /* ---- configuration ----------------------------------------------------- */
 
-/* ACT_STANCE: code 1 = crouch on / off, 2 = prone on / off. */
-enum { ACT_NONE, ACT_KEY, ACT_MOUSE, ACT_WHEEL, ACT_STANCE };
+/* ACT_STANCE: code 1 = crouch on / off, 2 = prone on / off.
+ * ACT_LOOT: take everything, only while the game shows the list of things to take. */
+enum { ACT_NONE, ACT_KEY, ACT_MOUSE, ACT_WHEEL, ACT_STANCE, ACT_LOOT };
 typedef struct { int type, code; } Action;
 
 enum { B_A, B_B, B_X, B_Y, B_LB, B_RB, B_LT, B_RT, B_BACK, B_START, B_L3, B_R3,
@@ -61,7 +62,7 @@ static const struct { const char *name, *def[MODE_COUNT]; WORD mask; } kButtons[
 };
 
 /* On foot: what a button does when held for HoldTime. NULL = nothing special. */
-static const char *const kHold[B_COUNT] = { [B_X] = "0", [B_B] = "PRONE" };
+static const char *const kHold[B_COUNT] = { [B_X] = "0", [B_B] = "PRONE", [B_Y] = "TAKEALL" };
 /* While Back is held, on foot and in vehicles. NULL = the button's normal action. */
 static const char *const kLayer[B_COUNT] = {
     [B_A] = "K", [B_B] = "B", [B_X] = "V", [B_Y] = "L", [B_LB] = "F9", [B_RB] = "F10", [B_R3] = "F11",
@@ -106,7 +107,7 @@ static Action ParseAction(const char *s)
         { "PAGEUP", ACT_KEY, VK_PRIOR }, { "PAGEDOWN", ACT_KEY, VK_NEXT },
         { "HOME", ACT_KEY, VK_HOME }, { "END", ACT_KEY, VK_END },
         { "INSERT", ACT_KEY, VK_INSERT }, { "DELETE", ACT_KEY, VK_DELETE },
-        { "PAUSE", ACT_KEY, VK_PAUSE }, { "CROUCH", ACT_STANCE, 1 }, { "PRONE", ACT_STANCE, 2 },
+        { "PAUSE", ACT_KEY, VK_PAUSE }, { "CROUCH", ACT_STANCE, 1 }, { "PRONE", ACT_STANCE, 2 }, { "TAKEALL", ACT_LOOT, 0 },
         { "NUMPLUS", ACT_KEY, VK_ADD }, { "NUMMINUS", ACT_KEY, VK_SUBTRACT },
     };
     Action a = { ACT_NONE, 0 };
@@ -276,6 +277,36 @@ static volatile LONG g_stanceRead = -1; /* -1 = the player is not on foot */
 static volatile LONG g_keyCrouch = 'C', g_keyProne = VK_NEXT, g_keyUpright = VK_PRIOR;
 static volatile LONG g_polls;           /* counts the engine's input polls */
 
+/* Looking at a container or a body, the game shows what is inside. F1 to F12 take one thing;
+ * the last entry, always F12, takes everything. game.dll keeps the container's number (0 = no
+ * list) and 12 entries of 12 bytes: key number, amount, item, in use. Their addresses come
+ * from the function that handles the keys, which is the same in the clean and patched game. */
+#define ID_TAKEALL 0x9e
+static volatile LONG g_loot, g_keyLoot = VK_F12;
+
+/* Game thread only: game.dll can be replaced while a level loads. */
+static void UpdateLoot(void)
+{
+    static int found = -1;
+    const BYTE *g = (const BYTE *)(void *)GetModuleHandleA("game.dll");
+    LONG loot = 0;
+    if (g) {
+        const BYTE *f = g + 0xbfe20;    /* cmp word [list],0; jne; xor eax,eax; ret; push edi; xor edi,edi; mov eax,entries */
+        const IMAGE_NT_HEADERS *nt = (const void *)(g + ((const IMAGE_DOS_HEADER *)(const void *)g)->e_lfanew);
+        const DWORD size = nt->OptionalHeader.SizeOfImage;
+        int ok = size > 0xbfe20 + 21 && !memcmp(f, "\x66\x83\x3d", 3) && !memcmp(f + 7, "\x00\x75\x03\x33\xc0\xc3\x57\x33\xff\xb8", 10);
+        if (ok) {
+            const BYTE *list = *(const BYTE *const *)(const void *)(f + 3), *e = *(const BYTE *const *)(const void *)(f + 17);
+            ok = list > g && list + 2 <= g + size && e > g && e + 12 * 12 <= g + size;
+            if (ok && *(const WORD *)(const void *)list)
+                for (int i = 0; i < 12; i++, e += 12)
+                    if (*(const WORD *)(const void *)e == 12 && *(const DWORD *)(const void *)(e + 8)) loot = 1;
+        }
+        if (ok != found) { found = ok; Log(ok ? "loot list found" : "loot list not recognised, TAKEALL does nothing"); }
+    }
+    g_loot = loot;
+}
+
 static void ReadBinding(int id, volatile LONG *key)
 {
     const int *k = g_kmConvertKey(id);
@@ -289,6 +320,7 @@ static void ReadBinding(int id, volatile LONG *key)
 static void UpdateVehicle(void)
 {
     UpdateSpeech();
+    UpdateLoot();
     LONG in = 0, stance = -1;
     if (g_clGetFocus && g_clEnt) {
         int id = g_clGetFocus(FOCUS_INPUT);
@@ -349,7 +381,8 @@ static void PadName(int code, int mode, char *out, int size)
             for (int i = 0; i < B_COUNT && maps[m] && !found; i++) {
                 const Action b = maps[m][i];
                 if (m == 2 && i == B_BACK) continue;
-                if ((b.type == a.type && b.code == a.code) || (stance && b.type == ACT_STANCE && b.code == stance)) { found = names[i]; how = prefix[m]; }
+                if ((b.type == a.type && b.code == a.code) || (stance && b.type == ACT_STANCE && b.code == stance)
+                    || (b.type == ACT_LOOT && code == g_keyLoot)) { found = names[i]; how = prefix[m]; }
             }
     }
     LeaveCriticalSection(&g_lock);
@@ -638,6 +671,14 @@ static void ChangeStance(int kind)
     g_check.on = 1; g_check.before = (int)read; g_check.t = GetTickCount();
 }
 
+static void TakeAll(void)
+{
+    const Action key = { ACT_KEY, g_keyLoot };
+    if (!g_loot) return;
+    Log("take all");
+    Tap(key);
+}
+
 enum { S_NONE, S_WAIT, S_ACT };         /* S_WAIT: tap or hold, not known yet */
 static struct { int state; Action act, hold; DWORD t; } g_btn[B_COUNT];
 static BOOL g_layerUsed;
@@ -648,6 +689,7 @@ static void Start(int i, Action a, int *wheel)
     g_btn[i].state = S_ACT;
     if (a.type == ACT_WHEEL) *wheel += a.code;
     if (a.type == ACT_STANCE) ChangeStance(a.code);
+    if (a.type == ACT_LOOT) TakeAll();
 }
 
 static void ForgetButtons(void)
@@ -738,6 +780,8 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
                 BOOL special = layer && c.layer[i].type != ACT_NONE;
                 if (layer) g_layerUsed = TRUE;
                 if (!special && mode == MODE_FOOT) g_btn[i].hold = c.hold[i];
+                /* Nothing to take: a normal button, also when held (placing TNT needs that). */
+                if (g_btn[i].hold.type == ACT_LOOT && !g_loot) g_btn[i].hold.type = ACT_NONE;
                 if (g_btn[i].hold.type != ACT_NONE) g_btn[i].state = S_WAIT;
                 else Start(i, special ? c.layer[i] : c.map[mode][i], &wheel);
             }
@@ -752,6 +796,7 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
             if (held[i] == 1 && g_btn[i].state == S_WAIT) {     /* it was a tap */
                 if (i == B_BACK && (g_layerUsed || now - g_btn[i].t >= 500)) ;
                 else if (g_btn[i].act.type == ACT_STANCE) ChangeStance(g_btn[i].act.code);
+                else if (g_btn[i].act.type == ACT_LOOT) TakeAll();
                 else Tap(g_btn[i].act);
             }
             g_btn[i].state = S_NONE;
@@ -964,6 +1009,7 @@ static HRESULT WINAPI M_GetState(IDirectInputDeviceA *t, DWORD cb, LPVOID out)
         ReadBinding(ID_PRONE, &g_keyProne);
         ReadBinding(ID_UPRIGHT, &g_keyUpright);
         ReadBinding(ID_SKIP, &g_keySkip);
+        ReadBinding(ID_TAKEALL, &g_keyLoot);
     }
     FreeStaleKeys();
     Diagnose();
@@ -1177,7 +1223,7 @@ static void StartOnce(void)
     DeleteFileA(g_logPath);
     IniChanged();
     LoadConfig();
-    Log("Boiling Point controller mod 1.5");
+    Log("Boiling Point controller mod 1.6 test 1");
     HudInstall(HudScale(), 1);
     Log("%s", g_hudState);
 #ifdef BPC_TEST

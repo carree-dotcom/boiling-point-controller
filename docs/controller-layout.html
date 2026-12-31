@@ -19,7 +19,7 @@ const col = { A: '#7cc06a', B: '#e2665a', X: '#6aa5e0', Y: '#e8c34f' };
 
 add('<rect width="1600" height="1444" fill="#191d17"/>');
 text(60, 62, 'Boiling Point: Road to Hell', 't" style="font-size:32px');
-text(60, 92, 'Xbox controller layout, mod version 1.5', 's" style="font-size:19px');
+text(60, 92, 'Xbox controller layout, mod version 1.6', 's" style="font-size:19px');
 
 // controller
 add('<rect x="592" y="150" width="96" height="60" rx="24" fill="#30362c" stroke="#5b6353" stroke-width="2"/>');
@@ -44,8 +44,8 @@ L('848,304 848,168 860,150', 848, 304);
 L('994,172 1130,172 1160,160 1176,160', 994, 172);
 L('1000,218 1176,218', 1000, 218);
 L('972,268 1130,268 1160,276 1176,276', 972, 268);
-L('1017,310 1130,310 1160,334 1176,334', 1010, 310);
-L('974,352 1120,352 1160,412 1176,412', 968, 352);
+L('1017,310 1130,310 1160,350 1176,350', 1010, 310);
+L('974,352 1120,352 1160,424 1176,424', 968, 352);
 L('910,332 910,384 1090,384 1140,470 1176,470', 910, 325);
 L('910,438 1070,438 1130,550 1176,550', 910, 438);
 
@@ -70,9 +70,9 @@ text(736, 138, 'Hold: second layer, see below', 'h', 'end');
 text(864, 112, '<tspan fill="#aeb3a2" font-weight="400">Start</tspan><tspan dx="10">Menu</tspan>', 't');
 lab(rx, 160, '', 'RT', 'Fire');
 lab(rx, 218, '', 'RB', 'Next weapon');
-lab(rx, 276, '', 'Y', 'Open / use');
-lab(rx, 334, '', 'B', 'Crouch on / off', 'Hold: prone on / off');
-lab(rx, 412, '', 'A', 'Jump');
+lab(rx, 276, '', 'Y', 'Open / use', 'Hold: take all (looting)');
+lab(rx, 350, '', 'B', 'Crouch on / off', 'Hold: prone on / off');
+lab(rx, 424, '', 'A', 'Jump');
 lab(rx, 470, '', 'X', 'Reload', 'Hold: put weapon away');
 lab(rx, 550, '', 'Right stick', 'Look');
 text(rx, 582, 'Press (R3): flashlight', 's');
@@ -115,6 +115,6 @@ items.forEach(([x, b, a]) => {
 };
 strip(1158, 'On the map', 'Other buttons as in menus', [[380, 'Left stick', 'Move the map'], [800, 'Right stick', 'or D-pad: move cursor'], [1180, 'A', 'Left click']]);
 strip(1282, 'In conversations', 'Y works as A, Start as B', [[380, 'Left stick', 'or D-pad: choose an answer'], [800, 'A', 'Confirm, or skip the speech'], [1180, 'B', 'Leave, if the game allows it']]);
-text(60, 1420, 'Default layout. Holding takes 0.35 seconds, so a tap on X, B or Back on foot works when you let go. Change buttons in controller.ini.', 's');
+text(60, 1420, 'Default layout. Holding takes 0.35 seconds, so a tap on X, B, Back, or Y while looting, works when you let go. Change buttons in controller.ini.', 's');
 document.getElementById('c').innerHTML = out.join('');
 </script></body></html>
