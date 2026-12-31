@@ -302,6 +302,40 @@ static void Loot(int container, int all)
     Frames(80);
 }
 
+/* The menu at a vehicle, in the real game.dll: entries 1 to n. */
+static void Vehicle(int id, int n)
+{
+    BYTE *v = (BYTE *)GetModuleHandleA("game.dll") + 0xcd3c0;
+    BYTE *e = *(BYTE **)(v + 0x3d);
+    ZeroMemory(e, 120);
+    for (int i = 0; i < n; i++) { *(WORD *)(e + 12 * i) = (WORD)(i + 1); *(DWORD *)(e + 12 * i + 8) = 1; }
+    **(DWORD **)(v + 5) = id;
+    Frames(80);
+}
+
+static void TestVehicleMenu(void)
+{
+    const WORD Y = XINPUT_GAMEPAD_Y, UP = XINPUT_GAMEPAD_DPAD_UP, DN = XINPUT_GAMEPAD_DPAD_DOWN;
+    Focus(0x706c6179); Loot(0, 0); Vehicle(1386, 2);
+    Press("at a car: tap Y = get in", 0, Y, 80, VK_RETURN, 0);
+    Press("at a car: hold Y = trunk (F2) once", 0, Y, 900, VK_F2, 0);
+    Press("at a car, 2 entries: D-pad up = inventory", 0, UP, 700, 'I', 0);
+    Press("at a car: D-pad left = quick save", 0, XINPUT_GAMEPAD_DPAD_LEFT, 700, VK_F7, 0);
+    Vehicle(1386, 4);
+    Press("4 entries: hold D-pad up = third (F3)", 0, UP, 700, VK_F3, 0);
+    Press("4 entries: hold D-pad down = fourth (F4)", 0, DN, 700, VK_F4, 0);
+    Press("4 entries: tap D-pad up = inventory", 0, UP, 80, 'I', 0);
+    Press("4 entries: tap D-pad down = map", 0, DN, 80, 'M', 0);
+    Vehicle(1386, 1); Press("car without trunk: holding Y = use", 0, Y, 700, VK_RETURN, 0);
+    Vehicle(0, 4); Press("walked away: holding Y = use", 0, Y, 700, VK_RETURN, 0);
+    Press("walked away: holding D-pad up = inventory", 0, UP, 700, 'I', 0);
+    Vehicle(1386, 4); Focus(0x65636172); Frames(100);
+    Press("in the car: Y = get out, also when held", 0, Y, 700, VK_RETURN, 0);
+    Focus(0x706c6179); Loot(5, 1);
+    Press("loot list goes before the car: hold Y = F12", 0, Y, 700, VK_F12, 0);
+    Loot(0, 0); Vehicle(0, 0); Focus(0); Frames(60);
+}
+
 static void TestLoot(void)
 {
     const WORD Y = XINPUT_GAMEPAD_Y;
@@ -579,7 +613,7 @@ int main(int argc, char **argv)
     Enable(2);                          /* mouse on, as during gameplay */
     Pad(0, 0, 0, 0, 0, 0, 0); Sleep(300);
 
-    if (argc > 2) { TestLoot(); TestTalkMode(); TestMapMode(px); printf("\n%d failure(s), loot, conversation and map tests only\n", g_fail); ExitProcess(g_fail ? 1 : 0); }
+    if (argc > 2) { TestLoot(); TestVehicleMenu(); TestTalkMode(); TestMapMode(px); printf("\n%d failure(s), loot, conversation and map tests only\n", g_fail); ExitProcess(g_fail ? 1 : 0); }
 
     Run(60, 0.7);
     printf("      idle detail:"); for (int i = 0; i < NID; i++) printf(" %x=%.3f", ids[i], acc[i]); puts("");
@@ -651,6 +685,7 @@ int main(int argc, char **argv)
     TestVehicle(kW, kD);
     TestTapHold();
     TestLoot();
+    TestVehicleMenu();
     TestNames();
     TestStale();
     TestMenu();

@@ -49,12 +49,15 @@ The mod follows what the game is doing and switches by itself:
 
 | Setting in `controller.ini` | What it does |
 | --- | --- |
-| `[Hold]` | On foot, holding a button for `HoldTime` does something else. Default: hold X puts the weapon away, hold B goes prone, hold Y takes everything (see below). The normal action then comes when you let go. |
+| `[Hold]` | On foot, holding a button for `HoldTime` does something else. Default: hold X puts the weapon away, hold B goes prone, hold Y takes everything or opens a car's trunk (see below). The normal action then comes when you let go. |
 | `[BackLayer]` | Hold Back and press another button: phone (A), binoculars (B), ammo type (X), notepad (Y), cameras (LB, RB, R3), hero parameters, mini map, sleep, time (D-pad up, down, left, right). A tap on Back still opens the objectives. `BackLayer=0` switches it off. |
 
 `TAKEALL` (hold Y) works while the game shows the contents of a container or body in the bottom right corner. It
 presses F12, the game's own key for taking everything. Without that list Y is a normal button, also when you hold it,
 which the game needs for placing TNT. The mod reads from `game.dll` whether the list is there.
+
+At a vehicle the same corner shows a menu. Tap Y is the first entry (get in), hold Y the second (F2, the trunk). If you
+carry something that adds more entries, `VEHICLE3` and `VEHICLE4` (hold D-pad up, hold D-pad down) choose them.
 
 `CROUCH` and `PRONE` are made by the mod. The game's crouch key only works while it is held, so the mod uses
 the game's prone and upright keys instead, which go one step down or up (standing, crouched, prone). It reads

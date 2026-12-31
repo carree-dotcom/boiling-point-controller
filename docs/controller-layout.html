@@ -70,7 +70,7 @@ text(736, 138, 'Hold: second layer, see below', 'h', 'end');
 text(864, 112, '<tspan fill="#aeb3a2" font-weight="400">Start</tspan><tspan dx="10">Menu</tspan>', 't');
 lab(rx, 160, '', 'RT', 'Fire');
 lab(rx, 218, '', 'RB', 'Next weapon');
-lab(rx, 276, '', 'Y', 'Open / use', 'Hold: take all (looting)');
+lab(rx, 276, '', 'Y', 'Open / use', 'Hold: take all, or open car trunk');
 lab(rx, 350, '', 'B', 'Crouch on / off', 'Hold: prone on / off');
 lab(rx, 424, '', 'A', 'Jump');
 lab(rx, 470, '', 'X', 'Reload', 'Hold: put weapon away');
@@ -115,6 +115,6 @@ items.forEach(([x, b, a]) => {
 };
 strip(1158, 'On the map', 'Other buttons as in menus', [[380, 'Left stick', 'Move the map'], [800, 'Right stick', 'or D-pad: move cursor'], [1180, 'A', 'Left click']]);
 strip(1282, 'In conversations', 'Y works as A, Start as B', [[380, 'Left stick', 'or D-pad: choose an answer'], [800, 'A', 'Confirm, or skip the speech'], [1180, 'B', 'Leave, if the game allows it']]);
-text(60, 1420, 'Default layout. Holding takes 0.35 seconds, so a tap on X, B, Back, or Y while looting, works when you let go. Change buttons in controller.ini.', 's');
+text(60, 1420, 'Default layout. Holding takes 0.35 seconds, so a tap on X, B or Back, or on Y at loot or a car, works when you let go. Change buttons in controller.ini.', 's');
 document.getElementById('c').innerHTML = out.join('');
 </script></body></html>
