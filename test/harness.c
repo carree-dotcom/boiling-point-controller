@@ -572,6 +572,22 @@ static void TestPopups(HMODULE px)
         const int yes = Got(1), no = Got(0), c = g_msg[1], u = g_msg[2], e = g_down[VK_ESCAPE];
         Check(k[i].n, yes == k[i].yes && no == k[i].no && c == k[i].click && u == c && e == k[i].esc, "yes/no=%.0f click/esc=%.0f", yes * 10 + no, c * 10 + e);
     }
+    /* the number in "how many": 1 to 30 */
+    volatile LONG *(*Amount)(void) = (void *)GetProcAddress(px, "TestAmount");
+    static const struct { WORD b; int from, ms, low, high; const char *n; } m[] = {
+        { XINPUT_GAMEPAD_DPAD_RIGHT, 5, 80, 6, 6, "how many: D-pad right = 1 more" }, { XINPUT_GAMEPAD_DPAD_LEFT, 5, 80, 4, 4, "how many: D-pad left = 1 less" },
+        { XINPUT_GAMEPAD_DPAD_UP, 5, 80, 15, 15, "how many: D-pad up = 10 more" }, { XINPUT_GAMEPAD_DPAD_DOWN, 25, 80, 15, 15, "how many: D-pad down = 10 less" },
+        { XINPUT_GAMEPAD_DPAD_UP, 25, 80, 30, 30, "how many: not above the highest" }, { XINPUT_GAMEPAD_DPAD_DOWN, 5, 80, 1, 1, "how many: not below the lowest" },
+        { XINPUT_GAMEPAD_DPAD_RIGHT, 5, 1000, 11, 14, "how many: holding repeats" } };
+    for (int i = 0; i < (int)(sizeof m / sizeof *m); i++) {
+        Is(0x2000022, 0, 0, -1, 80, 600); Centre(); Sleep(60); Pump(); Amount()[0] = 1; Amount()[1] = 30; Amount()[2] = m[i].from;
+        POINT s, t; GetCursorPos(&s); Pad(m[i].b, 0, 0, 0, 0, 0, 0); Sleep(m[i].ms); Pad(0, 0, 0, 0, 0, 0, 0); Sleep(40); Pump(); GetCursorPos(&t);
+        Check(m[i].n, Amount()[2] >= m[i].low && Amount()[2] <= m[i].high && s.x == t.x && s.y == t.y, "amount=%.0f cursor moved=%.0f", Amount()[2], labs(t.x - s.x) + labs(t.y - s.y));
+    }
+    Is(0x22, 0, 0, -1, 80, 600); Pad(XINPUT_GAMEPAD_DPAD_RIGHT, 0, 0, 0, 0, 0, 0); Sleep(60); Amount()[2] = 5; Is(0x2000022, 0, 0, -1, 80, 600); Sleep(600); Pump();
+    Check("how many: D-pad held from before does nothing", Amount()[2] == 5, "amount=%.0f (want %.0f)", Amount()[2], 5); Pad(0, 0, 0, 0, 0, 0, 0); Sleep(40);
+    Is(0x22, 1, 0, -1, 80, 600); Centre(); Sleep(60); Amount()[2] = 5; { POINT s, t; GetCursorPos(&s); Pad(XINPUT_GAMEPAD_DPAD_RIGHT, 0, 0, 0, 0, 0, 0); Sleep(300); Pad(0, 0, 0, 0, 0, 0, 0); Pump(); GetCursorPos(&t);
+    Check("trade popup: D-pad still moves the cursor", t.x > s.x + 20 && Amount()[2] == 5, "%.0f px, amount=%.0f", t.x - s.x, Amount()[2]); }
     /* the click that opens the popup, and a drag with the stick */
     Is(0x22, 0, 0, -1, 80, 600); Sleep(60); Is(0x22, 1, 0, -1, 80, 600); Sleep(40); Got(1); ZeroMemory(g_msg, sizeof g_msg);
     Pad(XINPUT_GAMEPAD_A, 0, 0, 0, 0, 0, 0); Sleep(60); Pad(0, 0, 0, 0, 0, 0, 0); Sleep(60); Pump(); int early = Got(1);

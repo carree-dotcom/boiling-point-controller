@@ -143,6 +143,12 @@ static void TestPopupAnswers(HMODULE px)
         Answer(NULL, k[i].yes); Check(g_said == k[i].want && at[0] == 700 && at[1] == 300, k[i].n);
         if (g_said != k[i].want) printf("      got %d, want %d, cursor %.0f,%.0f\n", g_said, k[i].want, at[0], at[1]);
     }
+    /* the amount is the same number that the game's own digit keys change */
+    void (*Change)(int) = (void *)GetProcAddress(px, "ChangeAmount"); volatile LONG *n = (volatile LONG *)0x5b594408; int (__cdecl *key)(HWND, UINT, WPARAM, LPARAM) = (void *)(X + 0x57b30);
+    *flags = 0x2000020; n[0] = 1; n[1] = 66; n[2] = 66; *(volatile BYTE *)0x5b594414 = 1;
+    key(NULL, WM_KEYDOWN, '2', 1); Check(n[2] == 2, "how many: the game's own key 2 gives 2"); Change(10); Check(n[2] == 12, "10 more gives 12");
+    key(NULL, WM_KEYDOWN, VK_BACK, 1); Check(n[2] == 1, "the game's own backspace then gives 1"); Change(-1); Check(n[2] == 1, "not below 1"); Change(100); Check(n[2] == 66, "not above the stack");
+    *flags = 0x20; Change(-5); Check(n[2] == 66, "no window: amount left alone"); n[0] = n[1] = n[2] = 0;
     *flags = 0; *buy = 0; *up = 0; at[0] = at[1] = 0; *ext = ext0; *scr = scr0;
 }
 

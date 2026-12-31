@@ -47,7 +47,8 @@ The mod follows what the game is doing and switches by itself:
 
 In a popup with a check mark and a cross (trading, containers, upgrading, "how many"), tapping A accepts and B declines,
 wherever the cursor is. Holding A still drags and X still moves things, so you can add more before you accept. With the
-cursor on the popup itself, a tab or a scroll bar, A stays a normal click. `PopupButtons=0` switches this off. Code: `src/popup.c`.
+cursor on the popup itself, a tab or a scroll bar, A stays a normal click. In "how many", D-pad left / right
+changes the amount by 1 and down / up by 10; hold it to repeat. `PopupButtons=0` switches this off. Code: `src/popup.c`.
 
 `MenuCursor=0` and `VehicleTriggers=0` in `controller.ini` switch these off.
 `controller.log` records every mode change, useful if a screen is not recognised.

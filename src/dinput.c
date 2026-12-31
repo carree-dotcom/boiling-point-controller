@@ -799,8 +799,10 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
     static int popupWas;
     static DWORD popupSince;
     const int popup = mode == MODE_MENU && c.popupButtons ? PopupState() : POP_NONE;
+    if (popup == POP_AMOUNT) AmountInput(p->wButtons, popup != popupWas, now);
     if (popup != popupWas) { popupWas = popup; popupSince = now; }
-    const BOOL moving = lx || ly || (p->wButtons & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT));
+    const WORD arrows = popup == POP_AMOUNT ? 0 : p->wButtons;      /* what moves the cursor */
+    const BOOL moving = lx || ly || (arrows & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT));
     BOOL waiting = FALSE;
     for (int i = 0; i < B_COUNT; i++) {
         BOOL on = i == B_LT ? p->bLeftTrigger >= c.trigger * 255
@@ -817,7 +819,7 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
                 g_btn[i].state = S_WAIT;
             } else if (popup && a.type == ACT_KEY && a.code == VK_ESCAPE && i != B_START) {
                 g_btn[i].state = S_NONE;
-                SendAnswer(0);
+                SendAnswer(0, 0);
             } else if (mode == MODE_TALK) {
                 g_btn[i].state = S_NONE;
                 if (talk) TalkButton(c.map[mode][i], talk, now);
@@ -846,7 +848,7 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
         }
         if (!on) {
             if (held[i] == 1 && g_btn[i].state == S_WAIT) {     /* it was a tap */
-                if (mode == MODE_MENU) { if (g_btn[i].accept) SendAnswer(1); }
+                if (mode == MODE_MENU) { if (g_btn[i].accept) SendAnswer(1, 0); }
                 else if (i == B_BACK && (g_layerUsed || now - g_btn[i].t >= 500)) ;
                 else if (g_btn[i].act.type == ACT_STANCE) ChangeStance(g_btn[i].act.code);
                 else if (g_btn[i].act.type == ACT_LOOT) TakeEntry(g_btn[i].act.code);
@@ -862,10 +864,10 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
         FreeStuck();
         const BOOL map = MapOpen();
         float x = (map ? rx : lx) * c.cursorSpeed, y = -(map ? ry : ly) * c.cursorSpeed;
-        if (p->wButtons & XINPUT_GAMEPAD_DPAD_LEFT)  x -= c.dpadSpeed;
-        if (p->wButtons & XINPUT_GAMEPAD_DPAD_RIGHT) x += c.dpadSpeed;
-        if (p->wButtons & XINPUT_GAMEPAD_DPAD_UP)    y -= c.dpadSpeed;
-        if (p->wButtons & XINPUT_GAMEPAD_DPAD_DOWN)  y += c.dpadSpeed;
+        if (arrows & XINPUT_GAMEPAD_DPAD_LEFT)  x -= c.dpadSpeed;
+        if (arrows & XINPUT_GAMEPAD_DPAD_RIGHT) x += c.dpadSpeed;
+        if (arrows & XINPUT_GAMEPAD_DPAD_UP)    y -= c.dpadSpeed;
+        if (arrows & XINPUT_GAMEPAD_DPAD_DOWN)  y += c.dpadSpeed;
         if (waiting) x = y = 0;         /* a drag must start where A was pressed */
         /* Before a click or wheel step, pull the cursor into the window too. */
         BOOL ok = TRUE;
@@ -1278,7 +1280,7 @@ static void StartOnce(void)
     DeleteFileA(g_logPath);
     IniChanged();
     LoadConfig();
-    Log("Boiling Point controller mod 1.7 test 1");
+    Log("Boiling Point controller mod 1.7 test 2");
     HudInstall(HudScale(), 1);
     Log("%s", g_hudState);
 #ifdef BPC_TEST
