@@ -3,6 +3,8 @@
 A proxy `DINPUT.dll`. The game loads it instead of the Windows one; it passes
 everything through and adds the controller. No game file is changed.
 
+![Controller layout](docs/controller-layout.png)
+
 ## Install / uninstall
 
 Copy `build\DINPUT.dll` and `build\controller.ini` to the folder with `Xenus.exe`:
@@ -17,6 +19,9 @@ Disable Steam Input). A Steam layout that also sends keys causes double input.
 
 Edit `controller.ini` in the game folder. Changes apply while the game runs.
 The buttons send keys, so if you rebind keys in the game, change them here too.
+
+If a button does something outside the game, another program has claimed its key as a global shortcut. For example,
+SoundSwitch can use F7, which is quick save. Change the shortcut in that program.
 
 ## Modes
 
@@ -39,8 +44,10 @@ The mod follows what the game is doing and switches by itself:
 | `[BackLayer]` | Hold Back and press another button: phone (A), binoculars (B), ammo type (X), notepad (Y), cameras (LB, RB, R3), hero parameters, mini map, sleep, time (D-pad up, down, left, right). A tap on Back still opens the objectives. `BackLayer=0` switches it off. |
 
 `CROUCH` and `PRONE` are made by the mod. The game's crouch key only works while it is held, so the mod uses
-the game's prone and upright keys instead, which go one step down or up (standing, crouched, prone). It reads
-the current stance from the player object; if that does not work it keeps count itself.
+the game's prone and upright keys instead, which go one step down or up (standing, crouched, prone). It tries
+to read the current stance from the player object, but in the real game that number does not follow (seen in the log of
+2026-12-31), so after two presses it keeps count itself. If you also crouch with the keyboard, or load a save, B can be
+one step off until you press it again.
 
 ## How it works
 
