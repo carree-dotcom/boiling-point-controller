@@ -76,7 +76,8 @@ The game draws its HUD in fixed pixels, so at 2560x1440 the texts are tiny on a 
 `controller.ini` enlarges the HUD, help windows and texts: 1 = off (default), 2 suits 1440p, 1.5 suits 1080p.
 The 3D world keeps its full resolution. Restart the game after changing it.
 
-Experimental. The scale is limited so that the game always sees at least 800x600. Images get softer, because
+Tried in the game at 2560x1440 with scale 2: menus, help windows, conversations, inventory, map and driving. A weapon
+with a scope and other scales or resolutions were not tried. The scale is limited so that the game always sees at least 800x600. Images get softer, because
 the originals are small. The log says whether it is active; on a version of the game that the mod does not
 recognise, the HUD stays as it was. Code: `src/hud.c`, test: `build\test\hud.exe <folder with the game's exe and DLLs>`.
 

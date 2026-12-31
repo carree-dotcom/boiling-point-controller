@@ -9,7 +9,7 @@ svg{display:block;font-family:"Segoe UI",Arial,sans-serif}
 .k{fill:#f1eddf;font-size:17px;font-weight:700;text-anchor:middle}
 .r{fill:#f1eddf;font-size:19px}
 .line{fill:none;stroke:#8b917e;stroke-width:1.6}
-</style></head><body><svg id="c" xmlns="http://www.w3.org/2000/svg" width="1600" height="1200" viewBox="0 0 1600 1200"></svg>
+</style></head><body><svg id="c" xmlns="http://www.w3.org/2000/svg" width="1600" height="1320" viewBox="0 0 1600 1320"></svg>
 <script>
 // Source of controller-layout.png. Matches the defaults in src\controller.ini.
 const out = [];
@@ -17,9 +17,9 @@ const add = s => out.push(s);
 const text = (x, y, s, c, a) => add(`<text x="${x}" y="${y}" class="${c}"${a ? ` text-anchor="${a}"` : ''}>${s}</text>`);
 const col = { A: '#7cc06a', B: '#e2665a', X: '#6aa5e0', Y: '#e8c34f' };
 
-add('<rect width="1600" height="1200" fill="#191d17"/>');
+add('<rect width="1600" height="1320" fill="#191d17"/>');
 text(60, 62, 'Boiling Point: Road to Hell', 't" style="font-size:32px');
-text(60, 92, 'Xbox controller layout, mod version 1.3', 's" style="font-size:19px');
+text(60, 92, 'Xbox controller layout, mod version 1.4', 's" style="font-size:19px');
 
 // controller
 add('<rect x="592" y="150" width="96" height="60" rx="24" fill="#30362c" stroke="#5b6353" stroke-width="2"/>');
@@ -98,9 +98,19 @@ panel(60, 'Hold Back and press', 'On foot and in vehicles', [
 panel(560, 'In vehicles', 'Other buttons work as on foot', [
   ['RT', 'Accelerate'], ['LT', 'Brake / reverse'], ['Left stick', 'Steer'], ['Right stick', 'Look'], ['A', 'Start engine / up'], ['B', 'Stop engine / down'],
   ['X', 'Jump key'], ['Y', 'Open / use'], ['L3', 'Reload'], ['RB', 'Fire'], ['LB', 'Zoom / aim']]);
-panel(1060, 'In menus', 'Also inventory, map and dialogs', [
+panel(1060, 'In menus', 'Also inventory and map', [
   ['Left stick', 'Move cursor'], ['D-pad', 'Move cursor slowly'], ['A', 'Left click'], ['B', 'Esc / back'],
   ['X', 'Right click'], ['Y', 'Enter'], ['LB', 'Scroll down'], ['RB', 'Scroll up'], ['Back', 'Objectives'], ['Start', 'Esc / back']]);
-text(60, 1174, 'Default layout. Holding takes 0.35 seconds, so a tap on X, B or Back on foot works when you let go. Change buttons in controller.ini.', 's');
+// conversations, a wide strip under the panels
+add('<rect x="60" y="1158" width="1480" height="104" rx="14" fill="#23281f" stroke="#3d4537" stroke-width="1.5"/>');
+text(86, 1198, 'In conversations', 't" style="font-size:24px');
+text(86, 1226, 'Y works as A, Start as B', 's');
+[[380, 'Left stick', 'or D-pad: choose an answer'], [800, 'A', 'Confirm, or skip the speech'], [1180, 'B', 'Leave, if the game allows it']].forEach(([x, b, a]) => {
+  const y = 1210;
+  if (col[b]) face(x + 14, y, b, 14);
+  else add(`<rect x="${x}" y="${y - 14}" width="116" height="28" rx="7" fill="#394134"/><text x="${x + 58}" y="${y + 6}" class="k" style="font-size:15px">${b}</text>`);
+  text(x + (col[b] ? 42 : 130), y + 7, a, 'r');
+});
+text(60, 1296, 'Default layout. Holding takes 0.35 seconds, so a tap on X, B or Back on foot works when you let go. Change buttons in controller.ini.', 's');
 document.getElementById('c').innerHTML = out.join('');
 </script></body></html>
