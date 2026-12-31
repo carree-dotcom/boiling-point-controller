@@ -96,11 +96,11 @@ panel(60, 'Hold Back and press', 'On foot and in vehicles', [
   ['LB', '1st person camera'], ['RB', '3rd person camera'], ['R3', 'Alternative camera'],
   ['D-pad up', 'Hero parameters'], ['D-pad down', 'Mini map'], ['D-pad left', 'Sleep'], ['D-pad right', 'Time']]);
 panel(560, 'In vehicles', 'Other buttons work as on foot', [
-  ['RT', 'Accelerate'], ['LT', 'Brake / reverse'], ['Left stick', 'Steer'], ['A', 'Start engine / up'], ['B', 'Stop engine / down'],
-  ['X', 'Jump key'], ['L3', 'Reload'], ['RB', 'Fire'], ['LB', 'Zoom / aim']]);
+  ['RT', 'Accelerate'], ['LT', 'Brake / reverse'], ['Left stick', 'Steer'], ['Right stick', 'Look'], ['A', 'Start engine / up'], ['B', 'Stop engine / down'],
+  ['X', 'Jump key'], ['Y', 'Open / use'], ['L3', 'Reload'], ['RB', 'Fire'], ['LB', 'Zoom / aim']]);
 panel(1060, 'In menus', 'Also inventory, map and dialogs', [
   ['Left stick', 'Move cursor'], ['D-pad', 'Move cursor slowly'], ['A', 'Left click'], ['B', 'Esc / back'],
-  ['X', 'Right click'], ['Y', 'Enter'], ['LB', 'Scroll down'], ['RB', 'Scroll up']]);
-text(60, 1174, 'Default layout. Holding takes 0.35 seconds. Buttons can be changed in controller.ini.', 's');
+  ['X', 'Right click'], ['Y', 'Enter'], ['LB', 'Scroll down'], ['RB', 'Scroll up'], ['Back', 'Objectives'], ['Start', 'Esc / back']]);
+text(60, 1174, 'Default layout. Holding takes 0.35 seconds, so a tap on X, B or Back on foot works when you let go. Change buttons in controller.ini.', 's');
 document.getElementById('c').innerHTML = out.join('');
 </script></body></html>
