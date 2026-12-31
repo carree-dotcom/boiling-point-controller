@@ -102,7 +102,9 @@ static void Run(double fps, double secs)
         printf("      disturbed (focus lost in %d frames, real mouse moved %ld), retrying\n", lost, g_hand);
         if (lost) { SetForegroundWindow(g_wnd); SetActiveWindow(g_wnd); Sleep(500); Pump(); }
     }
-    puts("      still disturbed after 4 tries");
+    /* Without focus every following test would fail and say nothing about the mod. */
+    printf("\nSTOPPED: another window keeps the focus. No result, run it again.\n");
+    ExitProcess(3);
 }
 static void Pad(WORD b, int lt, int rt, double lx, double ly, double rx, double ry)
 {
@@ -600,17 +602,46 @@ static void TestPopups(HMODULE px)
     Is(0, 0, 0, -1, 0, 0); Enable(1); Sleep(60); Pump(); Zero();
 }
 
+/* The right stick in a car: turns the view, not the wheels. The camera itself is tested in hud.c. */
+static void TestCarLook(HMODULE px)
+{
+    void (*On)(int) = (void *)GetProcAddress(px, "TestLookOn"); void (*At)(float, float) = (void *)GetProcAddress(px, "TestLookAt");
+    float (*Look)(int) = (void *)GetProcAddress(px, "TestLook"); void (*Cam)(BYTE, BYTE) = (void *)GetProcAddress((HMODULE)V, "?XCameraSet@@YAXEE@Z");
+#define MOUSE (acc[MXN] + acc[MXP] + acc[MYN] + acc[MYP])
+    On(0); Focus(0x65636172); Pad(0, 0, 0, 0, 0, 1, 0); Run(60, 0.3);
+    Check("car, camera unknown: right stick = mouse", MOUSE > 0 && !Look(0), "mouse=%.3f view=%.2f", MOUSE, Look(0));
+    On(1); Cam(1, 1);
+    static const struct { double x, y; int up, sign; const char *n; } k[] = { { 1, 0, 0, 1, "car: right stick right looks right" }, { -1, 0, 0, -1, "car: right stick left looks left" },
+        { 0, 1, 1, 1, "car: right stick up looks up" }, { 0, -1, 1, -1, "car: right stick down looks down" } };
+    for (int i = 0; i < 4; i++) {
+        Pad(0, 0, 0, 0, 0, 0, 0); Poll(0.016f); At(0, 0); Pad(0, 0, 0, 0, 0, k[i].x, k[i].y); Run(60, 0.3);
+        Check(k[i].n, Look(k[i].up) * k[i].sign > 0.3 && !Look(!k[i].up) && !MOUSE, "view=%.2f mouse=%.3f", Look(k[i].up), MOUSE);
+    }
+    for (int i = 0; i < 2; i++) {
+        Pad(0, 0, 0, 0, 0, 0, 0); Poll(0.016f); At(0, 0); Pad(0, 0, 0, 0, 0, 1, 0); double t = Now(), fps = i ? 144 : 30; float from = Look(0);
+        Poll(0.016f); t = Now(); from = Look(0); while (Now() - t < 0.6) { Sleep((DWORD)(1000 / fps)); Pump(); Poll(0.016f); }
+        double s = (Look(0) - from) / (Now() - t) * 57.29578; Check(i ? "car: 150 degrees per second at 144 fps" : "car: 150 degrees per second at 30 fps", Near(s, 150, 12), "%.0f (want %.0f)", s, 150);
+    }
+    Pad(0, 0, 0, 1, 0, 1, 0); Run(60, 0.3); Check("car: steer and look at the same time", acc[SR] > 0.3 && !MOUSE, "steer=%.3f mouse=%.3f", acc[SR], MOUSE);
+    Pad(0, 0, 0, 0, 0, 0, 0); At(1, 0.2f); Run(60, 0.6); double kept = Look(0); Run(60, 2.2);
+    Check("car: view waits, then returns to straight ahead", Near(kept, 1, 0.01) && !Look(0) && !Look(1), "after 0.6 s=%.2f, later=%.2f", kept, Look(0));
+    Cam(1, 0); At(9, 9); Poll(0.016f); Check("car, inside: view is limited", Near(Look(0), 2.4, 0.01) && Near(Look(1), 0.6, 0.01), "side=%.2f up=%.2f", Look(0), Look(1));
+    Cam(1, 2); Pad(0, 0, 0, 0, 0, 1, 0); Run(60, 0.3); Check("car, alternative camera: the game looks around itself", MOUSE > 0 && !Look(0), "mouse=%.3f view=%.2f", MOUSE, Look(0)); Cam(1, 0);
+    Focus(0x65746e6b); Run(60, 0.3); Check("tank: right stick still aims", MOUSE > 0 && !Look(0), "mouse=%.3f view=%.2f", MOUSE, Look(0));
+    Focus(0x65636172); At(1, 0); Focus(0x706c6179); Run(60, 0.3); Check("on foot after a car: looking is normal again", MOUSE > 0 && !Look(0), "mouse=%.3f view=%.2f", MOUSE, Look(0));
+    Pad(0, 0, 0, 0, 0, 0, 0); Focus(0); On(0); Poll(0.016f);
+}
+
 static void TestMapMode(HMODULE px)
 {
     void (*Fixed)(int) = (void *)GetProcAddress(px, "TestMapFixed"); float (*Speed)(int) = (void *)GetProcAddress(px, "TestMapSpeed");
     POINT d; RECT r; GetClientRect(g_wnd, &r);
     Fixed(1); Disable(1); Talk(0x1000000, 0, 0); Sleep(60);
-    d = Travel(0, 1, 0, 300); Pad(0, 0, 0, 1, 0, 0, 0); Sleep(40); float x = Speed(0); Pad(0, 0, 0, 0, 1, 0, 0); Sleep(40); float y = Speed(1);
-    if (d.x || d.y) printf("      cursor moved %ld,%ld\n", d.x, d.y);
-    Check("map: left stick moves the map, not the cursor", !d.x && !d.y && Near(x, 700, 20) && Near(y, -700, 20), "right=%.0f up=%.0f", x, y);
+    POINT a, b; Centre(); GetCursorPos(&a); Pad(0, 0, 0, 0, 0, 1, 0); Sleep(300); float x = Speed(0); Pad(0, 0, 0, 0, 0, 0, 1); Sleep(40); float y = Speed(1); GetCursorPos(&b);
+    Check("map: right stick moves the map, not the cursor", a.x == b.x && a.y == b.y && Near(x, 700, 20) && Near(y, -700, 20), "right=%.0f up=%.0f", x, y);
     Pad(0, 0, 0, 0, 0, 0, 0); Sleep(40); Check("map: stops when the stick is released", !Speed(0) && !Speed(1), "%.0f %.0f", Speed(0), Speed(1));
-    Centre(); POINT a, b; GetCursorPos(&a); Pad(0, 0, 0, 0, 0, 1, 0); Sleep(300); Pad(0, 0, 0, 0, 0, 0, 0); GetCursorPos(&b);
-    Check("map: right stick moves the cursor", Near(b.x - a.x, r.bottom * 0.3, r.bottom * 0.1), "%.0f px (want about %.0f)", b.x - a.x, r.bottom * 0.3);
+    d = Travel(0, 1, 0, 300);
+    Check("map: left stick moves the cursor, not the map", Near(d.x, r.bottom * 0.3, r.bottom * 0.1) && !Speed(0), "%.0f px (want about %.0f)", d.x, r.bottom * 0.3);
     Talk(0x5000000, 0, 0); Sleep(60); d = Travel(0, 1, 0, 300);
     Check("help window over the map: left stick is the cursor", d.x > 20 && !Speed(0), "%.0f speed=%.0f", d.x, Speed(0));
     Talk(0, 0, 0); Enable(1); Fixed(0); Sleep(60); Pump();
@@ -671,7 +702,8 @@ int main(int argc, char **argv)
     Enable(2);                          /* mouse on, as during gameplay */
     Pad(0, 0, 0, 0, 0, 0, 0); Sleep(300);
 
-    if (argc > 2) { TestLoot(); TestVehicleMenu(); TestTalkMode(); TestMapMode(px); TestPopups(px); printf("\n%d failure(s), loot, conversation and map tests only\n", g_fail); ExitProcess(g_fail ? 1 : 0); }
+    if (argc > 2 && !strcmp(argv[2], "car")) { TestCarLook(px); TestMapMode(px); printf("\n%d failure(s), car view and map only\n", g_fail); ExitProcess(g_fail ? 1 : 0); }
+    if (argc > 2) { TestCarLook(px); TestLoot(); TestVehicleMenu(); TestTalkMode(); TestMapMode(px); TestPopups(px); printf("\n%d failure(s), loot, conversation and map tests only\n", g_fail); ExitProcess(g_fail ? 1 : 0); }
 
     Run(60, 0.7);
     printf("      idle detail:"); for (int i = 0; i < NID; i++) printf(" %x=%.3f", ids[i], acc[i]); puts("");
@@ -741,6 +773,7 @@ int main(int argc, char **argv)
     }
 
     TestVehicle(kW, kD);
+    TestCarLook(px);
     TestTapHold();
     TestLoot();
     TestVehicleMenu();

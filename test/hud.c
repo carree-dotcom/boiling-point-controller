@@ -152,6 +152,62 @@ static void TestPopupAnswers(HMODULE px)
     *flags = 0; *buy = 0; *up = 0; at[0] = at[1] = 0; *ext = ext0; *scr = scr0;
 }
 
+/* The camera at a car, by the real code of game.dll with the real sums of vital.dll. Only the
+ * world is fake: no walls, and a car that is a block of memory. */
+static BYTE g_cam; static float g_car[0x1300 / 4];
+static BYTE __cdecl FakeCam(BYTE w) { return w == 1 ? g_cam : 0; }
+static int __cdecl FakeFocus(int s) { return s == 4 ? 7 : 0; }
+static int __cdecl FakeAnim(int e, float *a, float *b, void *c, int d, void *f) { (void)e; (void)c; (void)d; (void)f; memcpy(a, g_car + 8, 12); memcpy(b, g_car + 11, 12); return 1; }
+static int __cdecl FakeTrace(float *a, float *d, float dist, void *t, short *i, int n, int *x, int y, int z) { (void)a; (void)d; (void)i; (void)n; (void)x; (void)y; (void)z; ((float *)t)[4] = dist; return 0; }
+static void TestCarLook(HMODULE px)
+{
+    HMODULE v = GetModuleHandleA("vital.dll"); if (!v) v = LoadLibraryExA("vital.dll", NULL, DONT_RESOLVE_DLL_REFERENCES);
+    BYTE *g = (BYTE *)LoadLibraryExA("game.dll", NULL, DONT_RESOLVE_DLL_REFERENCES);
+    int (*Fix)(void) = (void *)GetProcAddress(px, "FixCarLook"); void (*Look)(float, float) = (void *)GetProcAddress(px, "TestLookAt");
+    if (g != (BYTE *)0x62000000 || !v) { printf("game %p vital %p\n", (void *)g, (void *)v); Check(0, "game.dll and vital.dll loaded for the camera test"); return; }
+    IMAGE_IMPORT_DESCRIPTOR *d = (void *)(g + ((IMAGE_NT_HEADERS *)(g + ((IMAGE_DOS_HEADER *)g)->e_lfanew))->OptionalHeader.DataDirectory[1].VirtualAddress);
+    DWORD old;
+    for (; d->Name; d++) if (!_stricmp((char *)g + d->Name, "vital.dll")) {
+        DWORD *n = (DWORD *)(g + d->OriginalFirstThunk); void **t = (void **)(g + d->FirstThunk);
+        for (; *n; n++, t++) { VirtualProtect(t, 4, PAGE_READWRITE, &old); *t = (void *)GetProcAddress(v, *n & 0x80000000 ? (char *)(ULONG_PTR)(*n & 0xffff) : (char *)g + *n + 2); }
+    }
+    *(void **)0x620e9314 = (void *)FakeCam; *(void **)0x620e92fc = (void *)FakeFocus; *(void **)0x620e95f8 = (void *)FakeAnim; *(void **)0x620e92c0 = (void *)FakeTrace;
+    /* the mod asks vital.dll itself */
+    BYTE *cg = (BYTE *)GetProcAddress(v, "?XCameraGet@@YAEE@Z"); VirtualProtect(cg, 16, PAGE_EXECUTE_READWRITE, &old); cg[0] = 0xe9; *(LONG *)(cg + 1) = (LONG)((BYTE *)FakeCam - cg - 5);
+    void (*Focus)(void *) = (void *)GetProcAddress(px, "TestFocusFn"); Focus((void *)FakeFocus);
+    *(float *)GetProcAddress(v, "?dFrameTime@@3MA") = 0.016f;
+    float *car = g_car; BYTE *c = (BYTE *)car; *(short *)(c + 0x14) = 7;
+    void (__attribute__((thiscall)) *view)(void *, float *, float *) = (void *)(g + 0x2bfe0);
+    void (__cdecl *mat)(float *, float, float, float) = (void *)GetProcAddress(v, "?MatrixForCamera@@YAXQAY03MMMM@Z");
+    float p[3], a[3], b[3], q[3], m[16], w[16];
+#define CAR(P, Y, R) (car[8] = 1000, car[9] = 50, car[10] = 2000, car[11] = P, car[12] = Y, car[13] = R)
+    g_cam = 0; CAR(0.2f, 0.7f, 0.1f); view(car, p, a);
+    Check(Near(a[0], -0.2f) && Near(a[1], -0.7f) && Near(a[2], -0.1f), "car, inside: the game's own view");
+    Check(Fix() == 1, "the car camera of this game version is recognised");
+    Look(0, 0); view(car, q, b); Check(!memcmp(a, b, 12) && !memcmp(p, q, 12), "car, inside: straight ahead is exactly as before");
+    CAR(0, 0.7f, 0); Look(0.5f, 0); view(car, q, b); Check(fabsf(b[1] + 1.2f) < 1e-4f && fabsf(b[0]) < 1e-4f && fabsf(b[2]) < 1e-4f, "car, inside: right looks right");
+    Look(0, 0.3f); view(car, q, b); Check(fabsf(b[0] - 0.3f) < 1e-4f && fabsf(b[1] + 0.7f) < 1e-4f, "car, inside: up looks up");
+    /* on a slope: compare with the game's own matrices */
+    CAR(0.3f, 2.9f, -0.2f); Look(1.4f, 0.25f); view(car, q, b); mat(m, 0.3f, 2.9f, -0.2f); mat(w, -b[0], -b[1], -b[2]);
+    float l[16]; mat(l, -0.25f, 1.4f, 0); int ok = 1;
+    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) ok &= fabsf(w[i*4+j] - (m[i*4] * l[j] + m[i*4+1] * l[4+j] + m[i*4+2] * l[8+j])) < 1e-3f;
+    Check(ok, "car, inside: looking sideways on a slope matches the game's own sums");
+    *(short *)(c + 0x14) = 8; view(car, q, b); Check(fabsf(b[1] + 2.9f) < 1e-4f, "somebody else's car is left alone"); *(short *)(c + 0x14) = 7;
+
+    /* chase: driving forward, the camera has come to rest behind the car */
+    g_cam = 1; CAR(0, 0.7f, 0); car[0xc88 / 4] = 5; *(int *)(c + 0xc6c) = 1; car[0x1170 / 4] = 600; car[0xfc8 / 4] = 700; car[0x1174 / 4] = 1.5f; car[0x110c / 4] = 100;
+    Look(0, 0); for (int i = 0; i < 600; i++) view(car, p, a);
+    const float bx = p[0] - 1000, bz = p[2] - 2000; float dist = sqrtf(bx * bx + bz * bz);
+    printf("      chase: camera %.0f,%.0f,%.0f from the car, view %.2f,%.2f\n", bx, p[1] - 50, bz, a[0], a[1]);
+    Check(dist > 100 && fabsf(bx / dist + sinf(0.7f)) < 0.05f && fabsf(bz / dist + cosf(0.7f)) < 0.05f, "car, chase: the game puts the camera behind the car");
+    Look(1, 0); view(car, q, b); float t = remainderf(a[1] - b[1], 6.2831853f);
+    Check(fabsf(t - 1) < 0.02f, "car, chase: right looks right");
+    const float cx = q[0] - 1000, cz = q[2] - 2000, d2 = sqrtf(cx * cx + cz * cz);
+    Check(fabsf(d2 - dist) < dist * 0.02f && fabsf(cx / d2 + sinf(1.7f)) < 0.05f && fabsf(cz / d2 + cosf(1.7f)) < 0.05f, "car, chase: the camera goes round the car at the same distance");
+    Look(0, -0.5f); view(car, q, b); Check(q[1] > p[1] + 50 && fabsf(remainderf(b[0] - a[0], 6.2831853f) + 0.5f) < 0.02f, "car, chase: down raises the camera and looks down");
+    Look(0, 0); view(car, q, b); Check(fabsf(q[0] - p[0]) < 1 && fabsf(q[2] - p[2]) < 1 && fabsf(b[1] - a[1]) < 0.01f, "car, chase: and back where it was");
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -170,6 +226,7 @@ int main(int argc, char **argv)
     int (*FindTalk)(void) = (void *)GetProcAddress(px, "FindTalk"); Check(FindTalk && FindTalk() == 1, "the answer list of this game version is recognised");
     TestScreens(px);
     TestPopupAnswers(px);
+    TestCarLook(px);
     const char *(*State)(void) = (void *)GetProcAddress(px, "HudTestState");
     Fn real = (Fn)(void *)GetProcAddress(ve, "HUD_AddObject_Text");
 

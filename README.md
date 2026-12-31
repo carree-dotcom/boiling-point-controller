@@ -42,8 +42,12 @@ The mod follows what the game is doing and switches by itself:
 | On foot | normal play | the `[Buttons]` layout |
 | Vehicle | the player's input goes to a car, tank, boat, helicopter or plane | RT forward, LT backward, RB fire, LB right mouse button, A start engine / up, B stop engine / down, X jump key, L3 reload, stick only steers |
 | Menu | the engine has switched game input off (menu, inventory) | left stick / D-pad move the cursor, A left click, B Esc, X right click, LB / RB scroll |
-| Map | the map screen is open | left stick moves the map (`MapSpeed`), right stick or D-pad moves the cursor, other buttons as in menus. With the mouse the map still scrolls at the edge |
+| Map | the map screen is open | right stick moves the map (`MapSpeed`), left stick or D-pad moves the cursor, other buttons as in menus. With the mouse the map still scrolls at the edge |
 | Conversation | the answers are on screen, or somebody speaks and you cannot walk away | left stick / D-pad choose an answer, A confirms it or skips the speech, B leaves if the game allows it. The highlighted answer shows the button instead of F1, F2 |
+
+In a car the game steers with the mouse. The mod keeps the right stick away from that: it looks around, in the inside view
+and in the chase view, and turns back to straight ahead a second after you let go (`CarLookSpeed`, `CarLookReturn`). A real
+mouse still steers. Boats, tanks and aircraft use the mouse to aim or fly, so the right stick still does that there. Code: `src/carlook.c`.
 
 In a popup with a check mark and a cross (trading, containers, upgrading, "how many"), tapping A accepts and B declines,
 wherever the cursor is. Holding A still drags and X still moves things, so you can add more before you accept. With the

@@ -73,6 +73,7 @@ static const char *const kLayer[B_COUNT] = {
 typedef struct {
     int enabled, analogMove, invertY, log, menuCursor, vehicleTriggers, prompts, backLayer, popupButtons;
     float lookX, lookY, lookCurve, dzLeft, dzRight, trigger, moveCurve, strafeScale;
+    float carLook, carLookBack;
     float cursorSpeed, dpadSpeed, mapSpeed, dzTrigger, holdTime;
     Action map[MODE_COUNT][B_COUNT], hold[B_COUNT], layer[B_COUNT];
 } Config;
@@ -170,6 +171,8 @@ static void LoadConfig(void)
     c.dpadSpeed   = IniF("CursorSpeedDpad", 0.35f, 0, 10);
     c.mapSpeed    = IniF("MapSpeed", 700, 0, 5000);
     c.vehicleTriggers = IniF("VehicleTriggers", 1, 0, 1) != 0;
+    c.carLook     = IniF("CarLookSpeed", 150, 0, 1000);
+    c.carLookBack = IniF("CarLookReturn", 1, 0, 60);
     c.prompts     = IniF("ButtonPrompts", 1, 0, 1) != 0;
     c.backLayer   = IniF("BackLayer", 1, 0, 1) != 0;
     c.popupButtons = IniF("PopupButtons", 1, 0, 1) != 0;
@@ -229,6 +232,7 @@ static BYTE **g_svEnt;                  /* sv_ent[id], the same entities as the 
 #define TAG(a, b, c, d) ((DWORD)(a) << 24 | (DWORD)(b) << 16 | (DWORD)(c) << 8 | (DWORD)(d))
 
 static volatile LONG g_inVehicle;
+static DWORD g_focusType;               /* game thread only: what the player controls */
 
 static void HookKeyNames(HMODULE vital);
 #ifdef BPC_TEST
@@ -241,6 +245,7 @@ int FixTextFit(void);
 #include "talk.c"
 #include "map.c"
 #include "popup.c"
+#include "carlook.c"
 
 static void FindEngine(void)
 {
@@ -357,7 +362,8 @@ static void UpdateVehicle(void)
     if (g_clGetFocus && g_clEnt) {
         int id = g_clGetFocus(FOCUS_INPUT);
         const BYTE *e = id > 0 ? g_clEnt[id] : NULL;
-        if (e) in = IsVehicle(*(const DWORD *)(e + ENT_TYPE));
+        g_focusType = e ? *(const DWORD *)(e + ENT_TYPE) : 0;
+        in = IsVehicle(g_focusType);
         /* The stance changes on the simulation's player; the one that is drawn never gets it. */
         const BYTE *s = g_svEnt && id > 0 && id < 0x1000 ? g_svEnt[id] : NULL;
         if (!s) s = e;
@@ -527,7 +533,7 @@ typedef DWORD (WINAPI *XInputGetState_t)(DWORD, XINPUT_STATE *);
 static XInputGetState_t g_xinput;
 
 /* Results the game thread consumes; guarded by g_lock. */
-static struct { float mx, my, lx, ly; int mouse; int wheel; } g_pad;
+static struct { float mx, my, lx, ly, rx, ry, carLook, carLookBack; int mouse; int wheel; } g_pad;
 
 static BYTE g_keyDown[256];
 
@@ -863,7 +869,7 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
     if (mode == MODE_MENU) {
         FreeStuck();
         const BOOL map = MapOpen();
-        float x = (map ? rx : lx) * c.cursorSpeed, y = -(map ? ry : ly) * c.cursorSpeed;
+        float x = lx * c.cursorSpeed, y = -ly * c.cursorSpeed;
         if (arrows & XINPUT_GAMEPAD_DPAD_LEFT)  x -= c.dpadSpeed;
         if (arrows & XINPUT_GAMEPAD_DPAD_RIGHT) x += c.dpadSpeed;
         if (arrows & XINPUT_GAMEPAD_DPAD_UP)    y -= c.dpadSpeed;
@@ -872,7 +878,7 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
         /* Before a click or wheel step, pull the cursor into the window too. */
         BOOL ok = TRUE;
         if (x || y || (mouse & ~g_click) || wheel) ok = MoveCursor(x, y, dt);
-        if (map) MapInput(lx, ly, c.mapSpeed, x || y || mouse, !g_mapWas);
+        if (map) MapInput(rx, ry, c.mapSpeed, x || y || mouse, !g_mapWas);
         g_mapWas = map;
         ApplyKeys(want);
         ApplyClicks(ok ? mouse : 0);
@@ -904,6 +910,10 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
     EnterCriticalSection(&g_lock);
     g_pad.mx = rx * c.lookX;
     g_pad.my = (c.invertY ? ry : -ry) * c.lookY;
+    g_pad.rx = rx;
+    g_pad.ry = c.invertY ? -ry : ry;
+    g_pad.carLook = c.carLook;
+    g_pad.carLookBack = c.carLookBack;
     g_pad.lx = lx * c.strafeScale;
     g_pad.ly = ly;
     g_pad.mouse = mouse;
@@ -1079,8 +1089,10 @@ static HRESULT WINAPI M_GetState(IDirectInputDeviceA *t, DWORD cb, LPVOID out)
 #endif
     float dt = Elapsed(&M(t)->last);
     EnterCriticalSection(&g_lock);
-    M(t)->fx += g_pad.mx * dt;
-    M(t)->fy += g_pad.my * dt;
+    if (!CarLook(g_focusType, g_pad.rx, g_pad.ry, dt, g_pad.carLook, g_pad.carLookBack)) {
+        M(t)->fx += g_pad.mx * dt;
+        M(t)->fy += g_pad.my * dt;
+    }
     int buttons = g_pad.mouse, wheel = g_pad.wheel;
     g_pad.wheel = 0;
     LeaveCriticalSection(&g_lock);
@@ -1280,7 +1292,7 @@ static void StartOnce(void)
     DeleteFileA(g_logPath);
     IniChanged();
     LoadConfig();
-    Log("Boiling Point controller mod 1.7 test 2");
+    Log("Boiling Point controller mod 1.7 test 3");
     HudInstall(HudScale(), 1);
     Log("%s", g_hudState);
 #ifdef BPC_TEST

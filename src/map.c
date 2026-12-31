@@ -150,15 +150,15 @@ int FixScreens(void)
 }
 
 /* Controller thread. Decides who moves the map: the last one that did something. */
-static void MapInput(float lx, float ly, float speed, BOOL cursor, BOOL first)
+static void MapInput(float sx, float sy, float speed, BOOL cursor, BOOL first)
 {
     static POINT was;
     POINT p;
     GetCursorPos(&p);
-    if (first || lx || ly || cursor) InterlockedExchange(&g_mapPad, 1);
+    if (first || sx || sy || cursor) InterlockedExchange(&g_mapPad, 1);
     else if (p.x != was.x || p.y != was.y) InterlockedExchange(&g_mapPad, 0);
     was = p;
-    MapSpeed(lx * speed, -ly * speed);
+    MapSpeed(sx * speed, -sy * speed);
 }
 
 #ifdef BPC_TEST
