@@ -33,14 +33,14 @@ static void Check(const char *n, int ok, const char *fmt, double a, double b)
 }
 
 /* Stand-in for the player: what the game does with its stance keys. */
-static BYTE g_ent[0x1a200];
+static BYTE g_ent[0x1a200], g_sv[0x1a200];   /* the player as drawn (its stance never changes) and as simulated */
 static int g_real, g_show = 1;      /* real stance; whether the mod can read it */
 static void StanceKey(int vk)
 {
     if (vk == VK_NEXT && g_real < 2) g_real++;
     if (vk == VK_PRIOR && g_real > 0) g_real--;
     if (vk == 'C') g_real = 0;
-    if (g_show) g_ent[0x1a1d5] = (BYTE)g_real;
+    if (g_show) g_sv[0x1a1d5] = (BYTE)g_real;
 }
 
 static LRESULT CALLBACK Proc(HWND w, UINT m, WPARAM a, LPARAM b)
@@ -117,6 +117,8 @@ static void Focus(DWORD type)
     BYTE **cl = (void *)GetProcAddress((HMODULE)V, "?cl_ent@@3PAPAVt_entity@@A");
     *(DWORD *)(g_ent + 8) = type;
     cl[500] = type ? g_ent : NULL;
+    BYTE **sv = (void *)GetProcAddress((HMODULE)V, "?sv_ent@@3PAPAVt_entity@@A");
+    *(DWORD *)(g_sv + 8) = type; sv[500] = type ? g_sv : NULL;
     *(WORD *)(V + RVA_FOCUS + 4 * 8) = type ? 500 : 0;
     Poll(0.016f); Sleep(30);        /* the mod looks at this from the engine poll */
 }
@@ -313,7 +315,7 @@ static void TestTapHold(void)
     Check("Back released before A: no jump", still && g_up['K'] == 1 && !g_down[VK_SPACE] && !g_down['O'], "phone=%.0f jump=%.0f", g_down['K'], g_down[VK_SPACE]);
 
     for (int blind = 0; blind < 2; blind++) {
-        g_real = 0; g_ent[0x1a1d5] = 0; g_show = !blind; Frames(500);
+        g_real = 0; g_sv[0x1a1d5] = 0; g_show = !blind; Frames(500);
         if (blind) {        /* the number never moves: two presses to find out, then correct */
             puts("      now with a stance the mod cannot read:");
             for (int i = 0; i < 2; i++) { Pad(XINPUT_GAMEPAD_B, 0, 0, 0, 0, 0, 0); Frames(60); Pad(0, 0, 0, 0, 0, 0, 0); Frames(900); }
@@ -324,11 +326,17 @@ static void TestTapHold(void)
         Stance("hold B while crouched: prone", 700, 2);
         Stance("hold B while prone: stand up", 700, 0);
     }
-    g_show = 1; g_real = 0; g_ent[0x1a1d5] = 0; StanceKey(VK_NEXT); Frames(300); StanceKey(VK_PRIOR); Frames(100);
+    g_show = 1; g_real = 0; g_sv[0x1a1d5] = 0; StanceKey(VK_NEXT); Frames(300); StanceKey(VK_PRIOR); Frames(100);
 
     /* The player crouched with the keyboard: the mod has to notice. */
     StanceKey(VK_NEXT); Frames(100);
     Stance("crouched by keyboard, tap B: stand up", 60, 0);
+    static const struct { int save, ms, want; const char *n; } t[] = {
+        { 1, 60, 0, "save made crouched, tap B: stand up" }, { 1, 700, 2, "save made crouched, hold B: prone" },
+        { 2, 60, 1, "save made prone, tap B: crouch" }, { 2, 700, 0, "save made prone, hold B: stand up" },
+        { 0, 60, 1, "save made standing, tap B: crouch" }, { 0, 700, 2, "save made standing, hold B: prone" } };
+    for (int i = 0; i < 6; i++) { g_real = t[i].save; g_sv[0x1a1d5] = (BYTE)g_real; Frames(100); Stance(t[i].n, t[i].ms, t[i].want); }
+    g_real = 0; g_sv[0x1a1d5] = 0; Frames(100);
 
     Focus(0x65636172); Frames(100);
     Press("car: A = start engine", 0, XINPUT_GAMEPAD_A, 500, 'Q', 0);

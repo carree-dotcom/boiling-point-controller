@@ -213,6 +213,7 @@ static clGetFocus_t g_clGetFocus;
 typedef int *(__cdecl *kmConvertKey_t)(int);
 static kmConvertKey_t g_kmConvertKey;   /* action number -> its key bindings */
 static BYTE **g_clEnt;                  /* cl_ent[id], the engine's entity table */
+static BYTE **g_svEnt;                  /* sv_ent[id], the same entities as the simulation has them */
 #define KM_INPUT       0x01             /* game input on; every menu switches it off */
 #define KM_INVERTMOUSE 0x04
 #define KM_JOYSTICK    0x80
@@ -242,6 +243,8 @@ static void FindEngine(void)
     g_kmEnable   = (kmEnable_t)(void *)GetProcAddress(v, "kmEnable");
     g_clGetFocus = (clGetFocus_t)(void *)GetProcAddress(v, "clGetFocus");
     g_clEnt      = (BYTE **)(void *)GetProcAddress(v, "?cl_ent@@3PAPAVt_entity@@A");
+    g_svEnt      = (BYTE **)(void *)GetProcAddress(v, "?sv_ent@@3PAPAVt_entity@@A");
+    if (!g_svEnt) Log("sv_ent not found, crouch and prone are counted");
     g_kmConvertKey = (kmConvertKey_t)(void *)GetProcAddress(v, "?kmConvertKey@@YAPAUt_KeyItem@@H@Z");
     g_kmGetFlag  = (kmGetFlag_t)(void *)GetProcAddress(v, "kmGetFlag");
     if (!FixTextFit()) Log("text fitting code not recognised, no button names on the controls screen");
@@ -291,7 +294,10 @@ static void UpdateVehicle(void)
         int id = g_clGetFocus(FOCUS_INPUT);
         const BYTE *e = id > 0 ? g_clEnt[id] : NULL;
         if (e) in = IsVehicle(*(const DWORD *)(e + ENT_TYPE));
-        if (e && *(const DWORD *)(e + ENT_TYPE) == TAG('p','l','a','y') && e[ENT_STANCE] <= 2) stance = e[ENT_STANCE];
+        /* The stance changes on the simulation's player; the one that is drawn never gets it. */
+        const BYTE *s = g_svEnt && id > 0 && id < 0x1000 ? g_svEnt[id] : NULL;
+        if (!s) s = e;
+        if (s && *(const DWORD *)(s + ENT_TYPE) == TAG('p','l','a','y') && s[ENT_STANCE] <= 2) stance = s[ENT_STANCE];
     }
     g_inVehicle = in;
     g_stanceRead = stance;
@@ -1171,7 +1177,7 @@ static void StartOnce(void)
     DeleteFileA(g_logPath);
     IniChanged();
     LoadConfig();
-    Log("Boiling Point controller mod 1.5 test 1");
+    Log("Boiling Point controller mod 1.5 test 2");
     HudInstall(HudScale(), 1);
     Log("%s", g_hudState);
 #ifdef BPC_TEST

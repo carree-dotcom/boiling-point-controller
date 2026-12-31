@@ -63,6 +63,10 @@ static void Scroll(void)
 }
 static void Cursor(float x, float y) { *(float *)0x5b58bb98 = x; *(float *)0x5b58bb9c = y; }
 
+static float g_l[4]; static int g_lf, g_lw;
+static int __cdecl LabelAdd(int id, int layer, const float *p, const char *t, int font, int c, int z, const float *s) { (void)id; (void)layer; (void)t; (void)c; (void)z; g_l[0] = p[0]; g_l[1] = p[1]; g_l[2] = s[0]; g_l[3] = s[1]; g_lf = font; return 0; }
+static int __cdecl LabelExt(int f, const char *t, int *z) { (void)t; z[0] = f == 7 ? g_lw : 999; z[1] = 20; return 0; }
+
 static void TestScreens(HMODULE px)
 {
     int (*Fix)(void) = (void *)GetProcAddress(px, "FixScreens");
@@ -90,7 +94,19 @@ static void TestScreens(HMODULE px)
     *(int *)0x5b565410 = 1;
     PadOn(0); Label(s, "F%d", 2); Check(!strcmp(s, "F2"), "no controller: answers show F1, F2");
     PadOn(1); Label(s, "F%d", 2); Check(!strcmp(s, "A"), "controller: the highlighted answer shows A");
-    Label(s, "F%d", 1); Check(!s[0], "and the others show nothing"); PadOn(0);
+    Label(s, "F%d", 1); Check(!s[0], "and the others show nothing");
+
+    /* where the label goes; the answer is at 121,600 in font 7, the game puts F1 at 105,603 */
+    void **add = *(void ***)(X + 0x59296), **ext = *(void ***)(X + 0x59059330 - 0x59000000 + 2), *add0 = *add, *ext0 = *ext; DWORD old;
+    VirtualProtect(add, 4, PAGE_READWRITE, &old); VirtualProtect(ext, 4, PAGE_READWRITE, &old); *add = (void *)LabelAdd; *ext = (void *)LabelExt;
+    BYTE *dr = X + 0x2d461; int (*Draw)(int, int, const float *, const char *, int, int, int, const float *) = (void *)(dr + 5 + *(LONG *)(dr + 1));
+    const float at[2] = { 105, 603 }, one[2] = { 1, 1 }; int font0 = *(int *)0x5b561114; *(int *)0x5b561114 = 7; g_lw = 15;
+    Label(s, "F%d", 2); Draw(0x7f1, 2, at, s, 3, -1, 0, one);
+    Check(g_lf == 7 && Near(g_l[2], 0.7333f) && Near(g_l[1], 600), "A has the font, size and line of the answer");
+    Check(Near(g_l[0] + 15 * g_l[2], 118) && g_l[0] >= 104, "A ends just before the answer, inside the bar");
+    g_lw = 60; Draw(0x7f1, 2, at, s, 3, -1, 0, one); Check(g_lf == 3 && Near(g_l[0], 105) && Near(g_l[1], 603), "a long button name stays small");
+    g_lw = 15; PadOn(0); Label(s, "F%d", 2); Draw(0x7f1, 2, at, s, 3, -1, 0, one); Check(g_lf == 3 && Near(g_l[0], 105) && Near(g_l[1], 603), "F2 is drawn as before");
+    *(int *)0x5b561114 = font0; *add = add0; *ext = ext0;
 }
 
 int main(int argc, char **argv)

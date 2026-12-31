@@ -76,14 +76,42 @@ __asm__(
 static void PadName(int code, int mode, char *out, int size);
 static volatile LONG g_padOn;           /* a controller is connected */
 
+static BOOL g_padLabel;                 /* the label just written is a button name */
+
 static int __cdecl AnswerLabel(char *out, const char *format, int number)
 {
     char name[16];
+    g_padLabel = FALSE;
     if (g_padOn) {
         PadName(VK_RETURN, MODE_TALK, name, sizeof name);
-        if (name[0]) return wsprintfA(out, "%s", number - 1 == *(const int *)0x5b565410 ? name : "");
+        if (name[0]) {
+            g_padLabel = TRUE;
+            return wsprintfA(out, "%s", number - 1 == *(const int *)0x5b565410 ? name : "");
+        }
     }
     return wsprintfA(out, format, number);
+}
+
+/* Draws the label. The game puts F1 16 pixels left of the answer and 3 lower, in a small font.
+ * A button gets the font, size and line of the answer, just in front of it. Names too wide for
+ * that (Start) stay as the game draws them. Both calls go through the game's import table, so
+ * HudScale keeps working. */
+static int __cdecl LabelText(int id, int layer, const float *pos, const char *text, int font, int colour, int zero, const float *scale)
+{
+    int (__cdecl *const add)(int, int, const float *, const char *, int, int, int, const float *) = (void *)0x59059294;
+    int (__cdecl *const measure)(int, const char *, int *) = (void *)0x59059330;
+    static const float size[2] = { 0.73333335f, 0.73333335f };
+    if (g_padLabel && text[0]) {
+        const int answer = *(const int *)0x5b561114;
+        int wh[2] = { 0, 0 };
+        measure(answer, text, wh);
+        const float w = wh[0] * size[0];
+        if (w > 0 && w <= 14) {
+            const float at[2] = { pos[0] + 16 - 3 - w, pos[1] - 3 };
+            return add(id, layer, at, text, answer, colour, zero, size);
+        }
+    }
+    return add(id, layer, pos, text, font, colour, zero, scale);
 }
 
 /* Writes a call (0xe8) or jump (0xe9) over code that must still be the original. */
@@ -110,7 +138,9 @@ int FixScreens(void)
 {
     BYTE *x = (BYTE *)0x59000000;
     if (!g_hudFlags) return 0;
-    if (!g_labelFixed) g_labelFixed = Patch(x + 0x2d430, 0xe8, (const void *)AnswerLabel, "\xe8\x88\xd5\x02\x00", 5);
+    if (!g_labelFixed && !memcmp(x + 0x2d430, "\xe8\x88\xd5\x02\x00", 5))
+        g_labelFixed = Patch(x + 0x2d461, 0xe8, (const void *)LabelText, "\xe8\x2e\xbe\x02\x00", 5)
+            && Patch(x + 0x2d430, 0xe8, (const void *)AnswerLabel, "\xe8\x88\xd5\x02\x00", 5);
     /* 0x5b59432c must be compared with 0 and the clock with 0x5907aa8c, as MapStep expects */
     if (!g_mapFixed && !memcmp(x + 0x40c0d, "\x39\x1d\x2c\x43\x59\x5b", 6) && !memcmp(x + 0x40c1f, "\x8b\x15\x8c\xaa\x07\x59\x83\xc2\x46", 9)
         && !memcmp(x + 0x40961, "\xd8\x1d\xc0\xca\x06\x59", 6) && !memcmp(x + 0x40b00, "\x8d\x84\x24\xcc\x00\x00\x00", 7)
