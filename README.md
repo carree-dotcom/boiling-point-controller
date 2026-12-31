@@ -30,6 +30,9 @@ The buttons send keys, so if you rebind keys in the game, change them here too.
 If a button does something outside the game, another program has claimed its key as a global shortcut. For example,
 SoundSwitch can use F7, which is quick save. Change the shortcut in that program.
 
+Steam's default screenshot key is F12, and so is the game's key for taking everything (hold Y). To avoid a screenshot
+every time, change it in Steam > Settings > In Game.
+
 ## Modes
 
 The mod follows what the game is doing and switches by itself:
