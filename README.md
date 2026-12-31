@@ -5,6 +5,13 @@ everything through and adds the controller. No game file is changed.
 
 ![Controller layout](docs/controller-layout.png)
 
+## AI use
+
+This mod was made with AI. Claude (Anthropic) wrote the code, tests, texts and layout image, and analysed the game's
+program files to find out where to hook in. A person decided what to build and tried it in the game. No experienced
+programmer has reviewed the code. It runs inside the game process, so look at the source if you want to be sure, and
+back up your saves.
+
 ## Install / uninstall
 
 Copy `build\DINPUT.dll` and `build\controller.ini` to the folder with `Xenus.exe`:
