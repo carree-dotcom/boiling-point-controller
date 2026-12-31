@@ -143,6 +143,9 @@ static float IniF(const char *key, float def, float lo, float hi)
     return v < lo ? lo : v > hi ? hi : v;
 }
 
+/* Read once: the HUD cannot change size while the game runs. */
+static float HudScale(void) { return IniF("HudScale", 1, 1, 4); }
+
 static void LoadConfig(void)
 {
     Config c;
@@ -195,6 +198,8 @@ static BOOL IniChanged(void)
     g_iniTime = d.ftLastWriteTime;
     return TRUE;
 }
+
+#include "hud.c"
 
 /* ---- game mode ----------------------------------------------------------- */
 
@@ -1141,7 +1146,9 @@ static void StartOnce(void)
     DeleteFileA(g_logPath);
     IniChanged();
     LoadConfig();
-    Log("Boiling Point controller mod 1.3");
+    Log("Boiling Point controller mod 1.4 test 1");
+    HudInstall(HudScale(), 1);
+    Log("%s", g_hudState);
 #ifdef BPC_TEST
     extern DWORD WINAPI TestXInput(DWORD, XINPUT_STATE *);
     g_xinput = TestXInput;
@@ -1192,6 +1199,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID r)
         lstrcpyA(g_logPath, g_iniPath);
         lstrcatA(g_iniPath, "controller.ini");
         lstrcatA(g_logPath, "controller.log");
+        HudInstall(HudScale(), 0);      /* before the game makes its fonts */
     } else if (why == DLL_PROCESS_DETACH) {
         /* Never leave a key stuck in Windows when the game closes. */
         for (int vk = 1; vk < 256; vk++) if (g_keyDown[vk]) SendKey(vk, FALSE);

@@ -69,6 +69,16 @@ own `vital.dll` with a simulated controller. Copy `vital.dll`, its DLL and `.dlv
 dependencies and `GAME.INI` to `build\test` first, then run
 `build\test\harness.exe <full path of build\test>` and leave mouse and keyboard alone.
 
+## HUD size
+
+The game draws its HUD in fixed pixels, so at 2560x1440 the texts are tiny on a TV. `HudScale` in
+`controller.ini` enlarges the HUD, help windows and texts: 1 = off (default), 2 suits 1440p, 1.5 suits 1080p.
+The 3D world keeps its full resolution. Restart the game after changing it.
+
+Experimental. The scale is limited so that the game always sees at least 800x600. Images get softer, because
+the originals are small. The log says whether it is active; on a version of the game that the mod does not
+recognise, the HUD stays as it was. Code: `src/hud.c`, test: `build\test\hud.exe <folder with the game's exe and DLLs>`.
+
 ## Button names in texts
 
 With `ButtonPrompts=1` the mod adds the controller button wherever the game shows a key name: the controls

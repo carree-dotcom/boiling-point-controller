@@ -1,0 +1,142 @@
+/* Checks HudScale on the real game files, without starting the game: HUD objects are made
+ * through Xenus.exe's own import table and read back from verender2.dll's object list.
+ * Usage: hud.exe <folder with DINPUT.dll (test build) and the game's exe and DLLs> */
+#include <windows.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef int (__cdecl *Fn)();
+static int g_fail, g_pass;
+static void Check(int ok, const char *what) { printf("%s  %s\n", ok ? "PASS" : "FAIL", what); if (ok) g_pass++; else g_fail++; }
+static int Near(float a, float b) { return fabsf(a - b) < 0.02f; }
+static int __cdecl Dummy(void) { return 0; }
+
+static BYTE *X;
+static void Fill(void)                  /* what Windows does when it starts the exe */
+{
+    IMAGE_NT_HEADERS *nt = (void *)(X + ((IMAGE_DOS_HEADER *)X)->e_lfanew); DWORD old;
+    IMAGE_IMPORT_DESCRIPTOR *i = (void *)(X + nt->OptionalHeader.DataDirectory[1].VirtualAddress);
+    for (; i->Name; i++) {
+        HMODULE m = GetModuleHandleA((char *)X + i->Name);
+        DWORD *n = (void *)(X + (i->OriginalFirstThunk ? i->OriginalFirstThunk : i->FirstThunk));
+        void **t = (void *)(X + i->FirstThunk);
+        for (; *n; n++, t++) {
+            void *f = m ? (void *)GetProcAddress(m, *n & 0x80000000 ? (char *)(*n & 0xffff) : (char *)X + *n + 2) : NULL;
+            VirtualProtect(t, 4, PAGE_READWRITE, &old); *t = f ? f : (void *)Dummy;
+        }
+    }
+}
+static Fn Import(const char *dll, const char *name)     /* current value of the import */
+{
+    static void *was[2000]; static void **at[2000]; static int n;
+    if (!n) { IMAGE_NT_HEADERS *nt = (void *)(X + ((IMAGE_DOS_HEADER *)X)->e_lfanew);
+        for (IMAGE_IMPORT_DESCRIPTOR *i = (void *)(X + nt->OptionalHeader.DataDirectory[1].VirtualAddress); i->Name; i++)
+            for (void **t = (void *)(X + i->FirstThunk); *t && n < 2000; t++) { at[n] = t; was[n++] = *t; } }
+    if (!dll) return NULL;
+    void *f = (void *)GetProcAddress(GetModuleHandleA(dll), name);
+    for (int k = 0; k < n; k++) if (was[k] == f) return *(Fn *)at[k];
+    printf("no import %s\n", name); return Dummy;
+}
+static BYTE *Object(int id) { return ((BYTE **)0x691ed968)[id]; }
+#define F(o, off) (*(float *)((o) + (off)))
+
+static float g_v[700]; static int g_n, g_size; static float g_t[4]; static LPARAM g_lp;
+static int __cdecl RecTri(int n, const WORD *t, const float *v, int f) { int top = 0; (void)f; for (int i = 0; i < n; i++) for (int k = 0; k < 3; k++) if (t[i*4+k] > top) top = t[i*4+k]; g_n = top + 1; memcpy(g_v, v, g_n * 28); return 0; }
+static int __cdecl RecLines(int n, const float *v, int m) { (void)m; g_n = n * 2; memcpy(g_v, v, g_n * 28); return 0; }
+static int __cdecl RecIdx(int n, const WORD *t, const float *v, int m, int f) { (void)m; (void)f; g_n = 0; for (int i = 0; i < n * 2; i++) if (t[i] >= g_n) g_n = t[i] + 1; memcpy(g_v, v, g_n * 28); return 0; }
+static int __cdecl RecText(int f, float x, float y, float sx, float sy, const char *s) { (void)f; (void)s; g_t[0] = x; g_t[1] = y; g_t[2] = sx; g_t[3] = sy; return 0; }
+static int __cdecl RecFont(int *h, const char *n, int size, int w) { static int next = 100; (void)n; (void)w; g_size = size; *h = next++; return 0; }
+static int __cdecl RecExt(int f, const char *s, int *z) { (void)f; (void)s; z[0] = 201; z[1] = 38; return 0; }
+static int __cdecl RecMsg(HWND w, UINT m, WPARAM p, LPARAM l) { (void)w; (void)m; (void)p; g_lp = l; return 1; }
+
+int main(int argc, char **argv)
+{
+    setvbuf(stdout, NULL, _IONBF, 0);
+    if (argc < 2 || !SetCurrentDirectoryA(argv[1])) return 2;
+    SetDllDirectoryA(argv[1]);
+    char path[MAX_PATH]; GetFullPathNameA("Xenus.exe", MAX_PATH, path, NULL);
+    X = (BYTE *)LoadLibraryExA(path, NULL, DONT_RESOLVE_DLL_REFERENCES);
+    HMODULE ve = LoadLibraryA("verender2.dll"), dx = LoadLibraryA("DX8RENDER.dll");
+    HMODULE px = GetModuleHandleA("DINPUT.dll");
+    if (!ve || !dx || !px || X != (BYTE *)0x59000000) { printf("not loaded: %p %p %p %p (%lu)\n", (void *)ve, (void *)dx, (void *)px, (void *)X, GetLastError()); return 2; }
+    Fill(); Import(NULL, NULL);
+    int (*Install)(float, int) = (void *)GetProcAddress(px, "HudInstall");
+    void (*Real)(const char *, Fn) = (void *)GetProcAddress(px, "HudTestReal");
+    void (*Screen)(BYTE *) = (void *)GetProcAddress(px, "HudTestScreen");
+    BYTE *(*View)(void) = (void *)GetProcAddress(px, "HudTestView");
+    const char *(*State)(void) = (void *)GetProcAddress(px, "HudTestState");
+    Fn real = (Fn)(void *)GetProcAddress(ve, "HUD_AddObject_Text");
+
+    /* leave the game alone */
+    Check(!Install(1, 0) && Import("verender2.dll", "HUD_AddObject_Text") == real, "scale 1 changes nothing");
+    DWORD old; VirtualProtect(X + 0x5765b, 1, PAGE_EXECUTE_READWRITE, &old); X[0x5765b] ^= 1;
+    Check(!Install(2, 0) && Import("verender2.dll", "HUD_AddObject_Text") == real, "another version of the game is left alone");
+    X[0x5765b] ^= 1;
+
+    /* the same objects without and with scale */
+    float pos[2] = { 100, 50 }, one[2] = { 1, 0.5f }, id[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+    float qp[4] = { 10, 20, 300, 400 }, qo[4] = { 1, 2, 3, 4 }, qs[4] = { 30, 40, 50, 60 }, uv[4] = { 0 }, us[4] = { 1, 1, 1, 1 };
+    WORD mat[2] = { 0, 0 }, li[4] = { 0, 1, 1, 2 }; DWORD col[2] = { ~0u, 0xff112233 }; float lv[21] = { 5, 6, 0, 1, 0, 0, 0, 7, 8, 0, 1, 0, 0, 0, 9, 10 };
+    for (int s = 0; s < 2; s++) {
+        int b = 2000 + s * 10;
+        if (s) {
+            Check(Install(2, 1), "installs on these game files"); printf("      %s\n", State());
+            static BYTE pub[0x3000]; *(int *)(pub + 0xc) = *(int *)(pub + 0x28) = 2560; *(int *)(pub + 0x10) = *(int *)(pub + 0x2c) = 1440; Screen(pub);
+            BYTE *v = View();
+            Check(*(int *)(v + 0xc) == 1280 && *(int *)(v + 0x10) == 720 && *(int *)(v + 0x28) == 1280 && *(int *)(v + 0x2c) == 720, "2560x1440 at scale 2 looks like 1280x720");
+        }
+        Import("verender2.dll", "HUD_AddObject_Text")(b, 2, pos, "Press K to talk", 1, -1, 0x21, one);
+        Import("verender2.dll", "HUD_AddObject_Quads")(b + 1, 2, 2, qp, qo, qs, uv, us, mat, col);
+        Import("verender2.dll", "HUD_AddObject_Lines")(b + 2, 2, pos, 2, 3, li, lv, 0);
+        Import("verender2.dll", "HUD_AddObject_Model")(b + 3, 2, pos, id, 5, -1);
+    }
+    BYTE *a = Object(2000), *c = Object(2010);
+    Check(Near(F(a, 8), 100) && Near(F(c, 8), 200) && Near(F(c, 0xc), 100), "text position doubles");
+    Check(Near(F(a, 0x50), 1) && Near(F(c, 0x50), 2) && Near(F(c, 0x54), 1), "text size doubles");
+    Check(!strcmp(*(char **)(c + 0x44), "Press K to talk") && *(int *)(c + 0x10) == -1 && *(int *)(c + 0x48) == 0x21, "text, colour and alignment kept");
+    float *q = *(float **)(Object(2001) + 0x54), *r = *(float **)(Object(2011) + 0x54); int ok = 1, same = 1;
+    for (int i = 0; i < 8; i++) { ok &= Near(r[i*7], 2 * q[i*7]) && Near(r[i*7+1], 2 * q[i*7+1]); same &= !memcmp(r + i*7 + 2, q + i*7 + 2, 20); }
+    Check(ok && Near(q[0], 11) && Near(q[1], 22), "images: position and size double"); Check(same, "images: colour and texture kept");
+    q = *(float **)(Object(2002) + 0x4c); r = *(float **)(Object(2012) + 0x4c); ok = 1;
+    for (int i = 0; i < 3; i++) ok &= Near(r[i*7], 2 * q[i*7]) && Near(r[i*7+1], 2 * q[i*7+1]);
+    Check(ok && Near(q[0], 105), "lines double");
+    a = Object(2003); c = Object(2013);
+    Check(Near(F(c, 8), 200) && Near(F(c, 0xc), 100) && Near(F(a, 0x40), 1) && Near(F(c, 0x40), 2) && Near(F(c, 0x54), 2) && Near(F(c, 0x68), 2) && Near(F(c, 0x7c), 1) && *(int *)(c + 0x80) == 5, "3D models double");
+    Check(pos[0] == 100 && qp[0] == 10 && qs[1] == 40 && lv[0] == 5 && id[0] == 1, "the game's own numbers are not changed");
+
+    /* direct drawing, by the game's own code for a filled rectangle */
+    Real("Render_DrawIndexedTriangles_2D", (Fn)RecTri); Real("Render_DrawLines_2D", (Fn)RecLines); Real("Render_DrawIndexedLines_2D", (Fn)RecIdx);
+    Real("Render_DrawTextScaled", (Fn)RecText); Real("Render_CreateFont", (Fn)RecFont); Real("Render_GetTextExtent", (Fn)RecExt);
+    WORD tri[8] = { 0, 1, 2, 0, 0, 2, 3, 0 }; float sq[28] = { 0 }; sq[14] = 640; sq[15] = 360; sq[21] = 7;
+    Import("DX8RENDER.dll", "Render_DrawIndexedTriangles_2D")(2, tri, sq, 1);
+    Check(g_n == 4 && Near(g_v[14], 1280) && Near(g_v[15], 720) && Near(g_v[21], 14) && sq[14] == 640, "direct images double");
+    Import("DX8RENDER.dll", "Render_DrawLines_2D")(1, lv, 0); Check(g_n == 2 && Near(g_v[7], 14) && Near(g_v[8], 16), "direct lines double");
+    Import("DX8RENDER.dll", "Render_DrawIndexedLines_2D")(2, li, lv, 0, 0); Check(g_n == 3 && Near(g_v[14], 18), "direct indexed lines double");
+
+    /* fonts: made twice as large, so drawn at scale 1 */
+    int font = 0, z[2]; Import("DX8RENDER.dll", "Render_CreateFont")(&font, "Verdana", 7, 700);
+    Check(g_size == 14, "font made at double size");
+    ((void (__cdecl *)(int, float, float, const char *))Import("DX8RENDER.dll", "Render_DrawText"))(font, 30, 40, "x");
+    Check(Near(g_t[0], 60) && Near(g_t[1], 80) && Near(g_t[2], 1) && Near(g_t[3], 1), "text drawn sharp at double size");
+    Import("DX8RENDER.dll", "Render_GetTextExtent")(font, "x", z); Check(z[0] == 101 && z[1] == 19, "text measured in the game's own pixels");
+    int large = 0; Import("DX8RENDER.dll", "Render_CreateFont")(&large, "Verdana", 25, 700); Check(g_size >= 25 && g_size < 50, "a large font stays within its texture");
+    ((void (__cdecl *)(int, float, float, const char *))Import("DX8RENDER.dll", "Render_DrawText"))(large, 0, 0, "x"); Check(Near(g_t[2] * g_size, 50), "and is stretched to the right size");
+    ((void (__cdecl *)(int, float, float, const char *))Import("DX8RENDER.dll", "Render_DrawText"))(77, 30, 40, "x");
+    Check(Near(g_t[2], 2), "a font made earlier is stretched instead");
+
+    /* mouse: verender2 gets our function, which passes the game's coordinates on */
+    Import("verender2.dll", "VE_SetCallBack")(9, RecMsg);
+    int (__cdecl *msg)(HWND, UINT, WPARAM, LPARAM) = *(void **)0x69073a24;
+    msg(0, WM_LBUTTONDOWN, 1, MAKELPARAM(2000, 1000)); Check(LOWORD(g_lp) == 1000 && HIWORD(g_lp) == 500, "mouse position halved");
+    msg(0, WM_KEYDOWN, 'K', 0x250001); Check(g_lp == 0x250001, "key presses not touched");
+
+    static const int res[][4] = { { 1280, 720, 1067, 600 }, { 1920, 1080, 1067, 600 }, { 800, 600, 800, 600 }, { 3840, 2160, 1920, 1080 }, { 0, 0, 0, 0 } };
+    for (int i = 0; i < 5; i++) {
+        static BYTE p[0x3000]; *(int *)(p + 0xc) = *(int *)(p + 0x28) = res[i][0]; *(int *)(p + 0x10) = *(int *)(p + 0x2c) = res[i][1]; Screen(p);
+        char t[80]; int w = *(int *)(View() + 0xc), h = *(int *)(View() + 0x10);
+        snprintf(t, sizeof t, "screen %dx%d looks like %dx%d", res[i][0], res[i][1], w, h); Check(w == res[i][2] && h == res[i][3], t);
+    }
+    printf("%d passed, %d failed\n", g_pass, g_fail);
+    ExitProcess(g_fail != 0);
+}
