@@ -423,6 +423,40 @@ static void TestMenu(void)
     SetCursorPos(was.x, was.y);
 }
 
+/* A conversation: flags 0x200 = the answers are on screen, speech = somebody talks. */
+static void (*Talk)(DWORD, int, int);
+static void Zero(void) { Pump(); ZeroMemory(g_down, sizeof g_down); ZeroMemory(g_up, sizeof g_up); }
+static int Total(void) { int n = 0; for (int i = 0; i < 256; i++) n += g_down[i]; return n; }
+static void Hold(WORD b, double ly, int rt, int ms) { Pad(b, 0, rt, 0, ly, 0, 0); Sleep(ms); Pump(); Pad(0, 0, 0, 0, 0, 0, 0); Sleep(60); Run(60, 0.3); Pump(); }
+
+static void TestTalkMode(void)
+{
+    Talk(0x200, 0, 0); Sleep(400); Zero();
+    Hold(XINPUT_GAMEPAD_DPAD_DOWN, 0, 0, 80); Check("answers: D-pad down = one step down", g_down[VK_DOWN] == 1 && g_up[VK_DOWN] == 1 && Total() == 1, "down=%.0f all=%.0f", g_down[VK_DOWN], Total()); Zero();
+    Hold(XINPUT_GAMEPAD_DPAD_UP, 0, 0, 80); Check("answers: D-pad up = one step up", g_down[VK_UP] == 1 && Total() == 1, "up=%.0f all=%.0f", g_down[VK_UP], Total()); Zero();
+    Hold(0, -1, 0, 80); Check("answers: stick down = one step, no walking", g_down[VK_DOWN] == 1 && Total() == 1 && acc[BACK] == 0, "down=%.0f all=%.0f", g_down[VK_DOWN], Total()); Zero();
+    Hold(0, 1, 0, 80); Check("answers: stick up = one step up", g_down[VK_UP] == 1 && Total() == 1 && acc[FWD] == 0, "up=%.0f all=%.0f", g_down[VK_UP], Total()); Zero();
+    Hold(0, -1, 0, 1000); Check("answers: holding the stick repeats", g_down[VK_DOWN] >= 4 && g_down[VK_DOWN] <= 6, "steps=%.0f (want %.0f)", g_down[VK_DOWN], 5); Zero();
+    Hold(XINPUT_GAMEPAD_A, 0, 0, 80); Check("answers: A = Enter once, no jump", g_down[VK_RETURN] == 1 && g_up[VK_RETURN] == 1 && Total() == 1, "enter=%.0f all=%.0f", g_down[VK_RETURN], Total()); Zero();
+    Hold(XINPUT_GAMEPAD_B, 0, 0, 80); Check("answers: B = Esc, no crouch", g_down[VK_ESCAPE] == 1 && Total() == 1, "esc=%.0f all=%.0f", g_down[VK_ESCAPE], Total()); Zero();
+    Pad(XINPUT_GAMEPAD_X, 0, 255, 0, 0, 0, 0); Poll(0.016f); int fire = *(int *)(V + RVA_BTN); Pump(); Pad(0, 0, 0, 0, 0, 0, 0); Pump();
+    Check("answers: RT does not fire, X does nothing", !fire && !Total(), "mouse=%.0f all=%.0f", fire, Total()); Zero();
+
+    Talk(0, 1, 0); Sleep(60);
+    Hold(XINPUT_GAMEPAD_A, 0, 0, 80); Check("speech: A = Backspace (skip)", g_down[VK_BACK] == 1 && Total() == 1, "skip=%.0f all=%.0f", g_down[VK_BACK], Total()); Zero();
+    Hold(XINPUT_GAMEPAD_B, 0, 0, 80); Hold(0, -1, 0, 80); Check("speech: B and stick do nothing", !Total(), "all=%.0f (want %.0f)", Total(), 0); Zero();
+    Pad(0, 0, 0, 0, -1, 0, 0); Sleep(60); Talk(0x200, 1, 0); Pad(XINPUT_GAMEPAD_A, 0, 0, 0, -1, 0, 0); Sleep(600); Run(60, 0.2); Pump();
+    Check("late A and held stick do not pick an answer", !g_down[VK_RETURN] && !g_down[VK_DOWN], "enter=%.0f down=%.0f", g_down[VK_RETURN], g_down[VK_DOWN]);
+    Pad(0, 0, 0, 0, 0, 0, 0); Sleep(60); Zero();
+
+    Talk(0x200, 0, 1); Sleep(60);
+    Hold(XINPUT_GAMEPAD_A, 0, 0, 80); Check("main menu over a conversation: normal buttons", !g_down[VK_RETURN], "enter=%.0f (want %.0f)", g_down[VK_RETURN], 0); Zero();
+    Talk(0x200, 0, 0); Sleep(400); Pad(XINPUT_GAMEPAD_A, 0, 0, 0, 0, 0, 0); Talk(0, 0, 0); Sleep(100); Run(60, 0.2); Pump();
+    Check("A that ends the conversation does not jump", !g_down[VK_SPACE], "space=%.0f (want %.0f)", g_down[VK_SPACE], 0);
+    Pad(0, 0, 0, 0, 0, 0, 0); Zero();
+    Hold(XINPUT_GAMEPAD_A, 0, 0, 80); Check("afterwards A jumps again", g_down[VK_SPACE] == 1 && !g_down[VK_RETURN], "space=%.0f enter=%.0f", g_down[VK_SPACE], g_down[VK_RETURN]); Zero();
+}
+
 static LONG CALLBACK Crash(EXCEPTION_POINTERS *e)
 {
     if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
@@ -444,6 +478,7 @@ int main(int argc, char **argv)
     HMODULE px = LoadLibraryA("DINPUT.dll");
     SetPad = px ? (void *)GetProcAddress(px, "TestSetPad") : NULL;
     Connect = px ? (void *)GetProcAddress(px, "TestConnect") : NULL;
+    Talk = px ? (void *)GetProcAddress(px, "TestTalk") : NULL;
     RealMouse = px ? (void *)GetProcAddress(px, "TestRealMouse") : NULL;
     if (!SetPad || !RealMouse) { printf("test proxy not loaded (%lu)\n", GetLastError()); return 2; }
     V = (BYTE *)LoadLibraryA("vital.dll");
@@ -472,6 +507,8 @@ int main(int argc, char **argv)
     Init(ini);
     Enable(2);                          /* mouse on, as during gameplay */
     Pad(0, 0, 0, 0, 0, 0, 0); Sleep(300);
+
+    if (argc > 2) { TestTalkMode(); printf("\n%d failure(s), conversation tests only\n", g_fail); ExitProcess(g_fail ? 1 : 0); }
 
     Run(60, 0.7);
     printf("      idle detail:"); for (int i = 0; i < NID; i++) printf(" %x=%.3f", ids[i], acc[i]); puts("");
@@ -545,6 +582,7 @@ int main(int argc, char **argv)
     TestNames();
     TestStale();
     TestMenu();
+    TestTalkMode();
 
     Pad(XINPUT_GAMEPAD_A, 0, 255, 0, 1, 0, 0); Pump(); g_up[VK_SPACE] = 0;
     Connect(0); Sleep(60); Pump(); Run(60, 0.3);

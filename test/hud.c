@@ -65,6 +65,7 @@ int main(int argc, char **argv)
     void (*Real)(const char *, Fn) = (void *)GetProcAddress(px, "HudTestReal");
     void (*Screen)(BYTE *) = (void *)GetProcAddress(px, "HudTestScreen");
     BYTE *(*View)(void) = (void *)GetProcAddress(px, "HudTestView");
+    int (*FindTalk)(void) = (void *)GetProcAddress(px, "FindTalk"); Check(FindTalk && FindTalk() == 1, "the answer list of this game version is recognised");
     const char *(*State)(void) = (void *)GetProcAddress(px, "HudTestState");
     Fn real = (Fn)(void *)GetProcAddress(ve, "HUD_AddObject_Text");
 

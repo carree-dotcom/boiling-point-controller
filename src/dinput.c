@@ -36,28 +36,28 @@ typedef struct { int type, code; } Action;
 enum { B_A, B_B, B_X, B_Y, B_LB, B_RB, B_LT, B_RT, B_BACK, B_START, B_L3, B_R3,
        B_UP, B_DOWN, B_LEFT, B_RIGHT, B_COUNT };
 
-enum { MODE_FOOT, MODE_VEHICLE, MODE_MENU, MODE_COUNT };
-static const char *const kModeName[MODE_COUNT] = { "on foot", "vehicle", "menu" };
-static const char *const kSection[MODE_COUNT] = { "Buttons", "Vehicle", "Menu" };
+enum { MODE_FOOT, MODE_VEHICLE, MODE_MENU, MODE_TALK, MODE_COUNT };
+static const char *const kModeName[MODE_COUNT] = { "on foot", "vehicle", "menu", "conversation" };
+static const char *const kSection[MODE_COUNT] = { "Buttons", "Vehicle", "Menu", "Conversation" };
 
 /* Defaults per mode. NULL = same as [Buttons]. */
 static const struct { const char *name, *def[MODE_COUNT]; WORD mask; } kButtons[B_COUNT] = {
-    { "A", { "SPACE", "Q", "MOUSE1" }, XINPUT_GAMEPAD_A },
-    { "B", { "CROUCH", "Z", "ESC" }, XINPUT_GAMEPAD_B },
-    { "X", { "R", "SPACE", "MOUSE2" }, XINPUT_GAMEPAD_X },
-    { "Y", { "ENTER", NULL, "ENTER" }, XINPUT_GAMEPAD_Y },
-    { "LB", { "WHEELDOWN", "MOUSE2", "WHEELDOWN" }, XINPUT_GAMEPAD_LEFT_SHOULDER },
-    { "RB", { "WHEELUP", "MOUSE1", "WHEELUP" }, XINPUT_GAMEPAD_RIGHT_SHOULDER },
-    { "LT", { "MOUSE2", "NONE", "NONE" }, 0 },
-    { "RT", { "MOUSE1", "NONE", "NONE" }, 0 },
-    { "Back", { "O", NULL, "O" }, XINPUT_GAMEPAD_BACK },
-    { "Start", { "ESC", NULL, "ESC" }, XINPUT_GAMEPAD_START },
-    { "L3", { "SHIFT", "R", "NONE" }, XINPUT_GAMEPAD_LEFT_THUMB },
-    { "R3", { "F", NULL, "NONE" }, XINPUT_GAMEPAD_RIGHT_THUMB },
-    { "DpadUp", { "I", NULL, "NONE" }, XINPUT_GAMEPAD_DPAD_UP },
-    { "DpadDown", { "M", NULL, "NONE" }, XINPUT_GAMEPAD_DPAD_DOWN },
-    { "DpadLeft", { "F7", NULL, "NONE" }, XINPUT_GAMEPAD_DPAD_LEFT },
-    { "DpadRight", { "F8", NULL, "NONE" }, XINPUT_GAMEPAD_DPAD_RIGHT },
+    { "A", { "SPACE", "Q", "MOUSE1", "ENTER" }, XINPUT_GAMEPAD_A },
+    { "B", { "CROUCH", "Z", "ESC", "ESC" }, XINPUT_GAMEPAD_B },
+    { "X", { "R", "SPACE", "MOUSE2", "NONE" }, XINPUT_GAMEPAD_X },
+    { "Y", { "ENTER", NULL, "ENTER", "ENTER" }, XINPUT_GAMEPAD_Y },
+    { "LB", { "WHEELDOWN", "MOUSE2", "WHEELDOWN", "NONE" }, XINPUT_GAMEPAD_LEFT_SHOULDER },
+    { "RB", { "WHEELUP", "MOUSE1", "WHEELUP", "NONE" }, XINPUT_GAMEPAD_RIGHT_SHOULDER },
+    { "LT", { "MOUSE2", "NONE", "NONE", "NONE" }, 0 },
+    { "RT", { "MOUSE1", "NONE", "NONE", "NONE" }, 0 },
+    { "Back", { "O", NULL, "O", "NONE" }, XINPUT_GAMEPAD_BACK },
+    { "Start", { "ESC", NULL, "ESC", "ESC" }, XINPUT_GAMEPAD_START },
+    { "L3", { "SHIFT", "R", "NONE", "NONE" }, XINPUT_GAMEPAD_LEFT_THUMB },
+    { "R3", { "F", NULL, "NONE", "NONE" }, XINPUT_GAMEPAD_RIGHT_THUMB },
+    { "DpadUp", { "I", NULL, "NONE", "NONE" }, XINPUT_GAMEPAD_DPAD_UP },
+    { "DpadDown", { "M", NULL, "NONE", "NONE" }, XINPUT_GAMEPAD_DPAD_DOWN },
+    { "DpadLeft", { "F7", NULL, "NONE", "NONE" }, XINPUT_GAMEPAD_DPAD_LEFT },
+    { "DpadRight", { "F8", NULL, "NONE", "NONE" }, XINPUT_GAMEPAD_DPAD_RIGHT },
 };
 
 /* On foot: what a button does when held for HoldTime. NULL = nothing special. */
@@ -231,6 +231,8 @@ static
 #endif
 int FixTextFit(void);
 
+#include "talk.c"
+
 static void FindEngine(void)
 {
     HMODULE v = GetModuleHandleA("vital.dll");
@@ -242,6 +244,7 @@ static void FindEngine(void)
     g_kmGetFlag  = (kmGetFlag_t)(void *)GetProcAddress(v, "kmGetFlag");
     if (!FixTextFit()) Log("text fitting code not recognised, no button names on the controls screen");
     HookKeyNames(v);
+    if (!FindTalk()) Log("answer list not recognised, no conversation mode");
     if (!g_kmGetFlag) Log("kmGetFlag not found, no menu mode");
     if (!g_clGetFocus || !g_clEnt) Log("clGetFocus or cl_ent not found, no vehicle mode");
 }
@@ -279,6 +282,7 @@ static void ReadBinding(int id, volatile LONG *key)
  * The mounted gun ('evul') is left out, it has nothing to drive. */
 static void UpdateVehicle(void)
 {
+    UpdateSpeech();
     LONG in = 0, stance = -1;
     if (g_clGetFocus && g_clEnt) {
         int id = g_clGetFocus(FOCUS_INPUT);
@@ -292,6 +296,7 @@ static void UpdateVehicle(void)
 
 static int GameMode(const Config *c)
 {
+    if (TalkState()) return MODE_TALK;
     if (c->menuCursor && g_kmGetFlag && !g_kmGetFlag(KM_INPUT)) return MODE_MENU;
     return c->vehicleTriggers && g_inVehicle ? MODE_VEHICLE : MODE_FOOT;
 }
@@ -694,13 +699,15 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
         Log("mode: %s", kModeName[mode]);
         for (int i = 0; i < B_COUNT; i++) held[i] = 2;
         ForgetButtons();
+        if (mode == MODE_TALK) TalkStart();
         last = mode;
     }
     Stick(p->sThumbLX, p->sThumbLY, c.dzLeft, mode == MODE_MENU ? c.lookCurve : c.moveCurve, &lx, &ly);
     Stick(p->sThumbRX, p->sThumbRY, c.dzRight, c.lookCurve, &rx, &ry);
 
     const DWORD now = GetTickCount();
-    const BOOL useLayer = c.backLayer && mode != MODE_MENU;
+    const int talk = mode == MODE_TALK ? TalkState() : 0;
+    const BOOL useLayer = c.backLayer && mode != MODE_MENU && mode != MODE_TALK;
     const BOOL layer = useLayer && (p->wButtons & XINPUT_GAMEPAD_BACK) && held[B_BACK] != 2;
     for (int i = 0; i < B_COUNT; i++) {
         BOOL on = i == B_LT ? p->bLeftTrigger >= c.trigger * 255
@@ -710,7 +717,10 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
             g_btn[i].t = now;
             g_btn[i].act = c.map[mode][i];
             g_btn[i].hold.type = ACT_NONE;
-            if (useLayer && i == B_BACK) {
+            if (mode == MODE_TALK) {
+                g_btn[i].state = S_NONE;
+                if (talk) TalkButton(c.map[mode][i], talk, now);
+            } else if (useLayer && i == B_BACK) {
                 g_btn[i].state = S_WAIT;
                 g_layerUsed = FALSE;
             } else {
@@ -759,6 +769,12 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
     }
     ApplyClicks(0);
 
+    if (mode == MODE_TALK) {
+        const WORD b = p->wButtons;
+        const float edge = g_navDir ? 0.3f : 0.5f;
+        TalkMove((b & XINPUT_GAMEPAD_DPAD_UP) || ly > edge ? -1 : (b & XINPUT_GAMEPAD_DPAD_DOWN) || ly < -edge ? 1 : 0, talk, now);
+        lx = ly = 0;
+    }
     /* In a vehicle the triggers take over forward / backward from the stick. */
     if (mode == MODE_VEHICLE)
         ly = Throttle(p->bRightTrigger, c.dzTrigger) - Throttle(p->bLeftTrigger, c.dzTrigger);
@@ -933,6 +949,7 @@ static HRESULT WINAPI M_GetState(IDirectInputDeviceA *t, DWORD cb, LPVOID out)
         ReadBinding(ID_CROUCH, &g_keyCrouch);
         ReadBinding(ID_PRONE, &g_keyProne);
         ReadBinding(ID_UPRIGHT, &g_keyUpright);
+        ReadBinding(ID_SKIP, &g_keySkip);
     }
     FreeStaleKeys();
     Diagnose();
@@ -1146,7 +1163,7 @@ static void StartOnce(void)
     DeleteFileA(g_logPath);
     IniChanged();
     LoadConfig();
-    Log("Boiling Point controller mod 1.4 test 1");
+    Log("Boiling Point controller mod 1.4 test 2");
     HudInstall(HudScale(), 1);
     Log("%s", g_hudState);
 #ifdef BPC_TEST
