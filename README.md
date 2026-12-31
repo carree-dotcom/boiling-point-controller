@@ -31,8 +31,9 @@ The mod follows what the game is doing and switches by itself:
 | --- | --- | --- |
 | On foot | normal play | the `[Buttons]` layout |
 | Vehicle | the player's input goes to a car, tank, boat, helicopter or plane | RT forward, LT backward, RB fire, LB right mouse button, A start engine / up, B stop engine / down, X jump key, L3 reload, stick only steers |
-| Menu | the engine has switched game input off (menu, inventory, map) | left stick / D-pad move the cursor, A left click, B Esc, X right click, LB / RB scroll |
-| Conversation | the answers are on screen, or somebody speaks and you cannot walk away | left stick / D-pad choose an answer, A confirms it or skips the speech, B leaves if the game allows it |
+| Menu | the engine has switched game input off (menu, inventory) | left stick / D-pad move the cursor, A left click, B Esc, X right click, LB / RB scroll |
+| Map | the map screen is open | left stick moves the map (`MapSpeed`), right stick or D-pad moves the cursor, other buttons as in menus. With the mouse the map still scrolls at the edge |
+| Conversation | the answers are on screen, or somebody speaks and you cannot walk away | left stick / D-pad choose an answer, A confirms it or skips the speech, B leaves if the game allows it. The highlighted answer shows the button instead of F1, F2 |
 
 `MenuCursor=0` and `VehicleTriggers=0` in `controller.ini` switch these off.
 `controller.log` records every mode change, useful if a screen is not recognised.

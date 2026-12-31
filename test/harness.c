@@ -457,6 +457,22 @@ static void TestTalkMode(void)
     Hold(XINPUT_GAMEPAD_A, 0, 0, 80); Check("afterwards A jumps again", g_down[VK_SPACE] == 1 && !g_down[VK_RETURN], "space=%.0f enter=%.0f", g_down[VK_SPACE], g_down[VK_RETURN]); Zero();
 }
 
+static void TestMapMode(HMODULE px)
+{
+    void (*Fixed)(int) = (void *)GetProcAddress(px, "TestMapFixed"); float (*Speed)(int) = (void *)GetProcAddress(px, "TestMapSpeed");
+    POINT d; RECT r; GetClientRect(g_wnd, &r);
+    Fixed(1); Disable(1); Talk(0x1000000, 0, 0); Sleep(60);
+    d = Travel(0, 1, 0, 300); Pad(0, 0, 0, 1, 0, 0, 0); Sleep(40); float x = Speed(0); Pad(0, 0, 0, 0, 1, 0, 0); Sleep(40); float y = Speed(1);
+    if (d.x || d.y) printf("      cursor moved %ld,%ld\n", d.x, d.y);
+    Check("map: left stick moves the map, not the cursor", !d.x && !d.y && Near(x, 700, 20) && Near(y, -700, 20), "right=%.0f up=%.0f", x, y);
+    Pad(0, 0, 0, 0, 0, 0, 0); Sleep(40); Check("map: stops when the stick is released", !Speed(0) && !Speed(1), "%.0f %.0f", Speed(0), Speed(1));
+    Centre(); POINT a, b; GetCursorPos(&a); Pad(0, 0, 0, 0, 0, 1, 0); Sleep(300); Pad(0, 0, 0, 0, 0, 0, 0); GetCursorPos(&b);
+    Check("map: right stick moves the cursor", Near(b.x - a.x, r.bottom * 0.3, r.bottom * 0.1), "%.0f px (want about %.0f)", b.x - a.x, r.bottom * 0.3);
+    Talk(0x5000000, 0, 0); Sleep(60); d = Travel(0, 1, 0, 300);
+    Check("help window over the map: left stick is the cursor", d.x > 20 && !Speed(0), "%.0f speed=%.0f", d.x, Speed(0));
+    Talk(0, 0, 0); Enable(1); Fixed(0); Sleep(60); Pump();
+}
+
 static LONG CALLBACK Crash(EXCEPTION_POINTERS *e)
 {
     if (e->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
@@ -508,7 +524,7 @@ int main(int argc, char **argv)
     Enable(2);                          /* mouse on, as during gameplay */
     Pad(0, 0, 0, 0, 0, 0, 0); Sleep(300);
 
-    if (argc > 2) { TestTalkMode(); printf("\n%d failure(s), conversation tests only\n", g_fail); ExitProcess(g_fail ? 1 : 0); }
+    if (argc > 2) { TestTalkMode(); TestMapMode(px); printf("\n%d failure(s), conversation and map tests only\n", g_fail); ExitProcess(g_fail ? 1 : 0); }
 
     Run(60, 0.7);
     printf("      idle detail:"); for (int i = 0; i < NID; i++) printf(" %x=%.3f", ids[i], acc[i]); puts("");
@@ -583,6 +599,7 @@ int main(int argc, char **argv)
     TestStale();
     TestMenu();
     TestTalkMode();
+    TestMapMode(px);
 
     Pad(XINPUT_GAMEPAD_A, 0, 255, 0, 1, 0, 0); Pump(); g_up[VK_SPACE] = 0;
     Connect(0); Sleep(60); Pump(); Run(60, 0.3);

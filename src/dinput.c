@@ -70,7 +70,7 @@ static const char *const kLayer[B_COUNT] = {
 typedef struct {
     int enabled, analogMove, invertY, log, menuCursor, vehicleTriggers, prompts, backLayer;
     float lookX, lookY, lookCurve, dzLeft, dzRight, trigger, moveCurve, strafeScale;
-    float cursorSpeed, dpadSpeed, dzTrigger, holdTime;
+    float cursorSpeed, dpadSpeed, mapSpeed, dzTrigger, holdTime;
     Action map[MODE_COUNT][B_COUNT], hold[B_COUNT], layer[B_COUNT];
 } Config;
 
@@ -164,6 +164,7 @@ static void LoadConfig(void)
     c.menuCursor  = IniF("MenuCursor", 1, 0, 1) != 0;
     c.cursorSpeed = IniF("CursorSpeed", 1.0f, 0, 10);
     c.dpadSpeed   = IniF("CursorSpeedDpad", 0.35f, 0, 10);
+    c.mapSpeed    = IniF("MapSpeed", 700, 0, 5000);
     c.vehicleTriggers = IniF("VehicleTriggers", 1, 0, 1) != 0;
     c.prompts     = IniF("ButtonPrompts", 1, 0, 1) != 0;
     c.backLayer   = IniF("BackLayer", 1, 0, 1) != 0;
@@ -232,6 +233,7 @@ static
 int FixTextFit(void);
 
 #include "talk.c"
+#include "map.c"
 
 static void FindEngine(void)
 {
@@ -245,6 +247,7 @@ static void FindEngine(void)
     if (!FixTextFit()) Log("text fitting code not recognised, no button names on the controls screen");
     HookKeyNames(v);
     if (!FindTalk()) Log("answer list not recognised, no conversation mode");
+    if (FixScreens() != 3) Log("map or answer labels not recognised (%d)", g_labelFixed | g_mapFixed << 1);
     if (!g_kmGetFlag) Log("kmGetFlag not found, no menu mode");
     if (!g_clGetFocus || !g_clEnt) Log("clGetFocus or cl_ent not found, no vehicle mode");
 }
@@ -309,7 +312,6 @@ static int GameMode(const Config *c)
 typedef int (__cdecl *KeyName_t)(int, char *);
 static KeyName_t g_keyName;             /* the original function */
 static BYTE *g_keyList;                 /* the engine's actions, 0x40 bytes each */
-static volatile LONG g_padOn;           /* a controller is connected */
 #define NAME_MAX 64                     /* text field on the controls screen */
 
 /* Writes the button for a key: "A", "hold X" or "Back+A". Empty if there is none. */
@@ -651,6 +653,8 @@ static void ForgetButtons(void)
 
 static void Neutral(void)
 {
+    MapSpeed(0, 0);
+    g_mapPad = g_mapWas = 0;
     ForgetButtons();
     BYTE none[256] = { 0 };
     ApplyKeys(none);
@@ -700,6 +704,7 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
         for (int i = 0; i < B_COUNT; i++) held[i] = 2;
         ForgetButtons();
         if (mode == MODE_TALK) TalkStart();
+        g_mapWas = FALSE;
         last = mode;
     }
     Stick(p->sThumbLX, p->sThumbLY, c.dzLeft, mode == MODE_MENU ? c.lookCurve : c.moveCurve, &lx, &ly);
@@ -751,7 +756,8 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
     CheckStance();
     if (mode == MODE_MENU) {
         FreeStuck();
-        float x = lx * c.cursorSpeed, y = -ly * c.cursorSpeed;
+        const BOOL map = MapOpen();
+        float x = (map ? rx : lx) * c.cursorSpeed, y = -(map ? ry : ly) * c.cursorSpeed;
         if (p->wButtons & XINPUT_GAMEPAD_DPAD_LEFT)  x -= c.dpadSpeed;
         if (p->wButtons & XINPUT_GAMEPAD_DPAD_RIGHT) x += c.dpadSpeed;
         if (p->wButtons & XINPUT_GAMEPAD_DPAD_UP)    y -= c.dpadSpeed;
@@ -759,6 +765,8 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
         /* Before a click or wheel step, pull the cursor into the window too. */
         BOOL ok = TRUE;
         if (x || y || (mouse & ~g_click) || wheel) ok = MoveCursor(x, y, dt);
+        if (map) MapInput(lx, ly, c.mapSpeed, x || y || mouse, !g_mapWas);
+        g_mapWas = map;
         ApplyKeys(want);
         ApplyClicks(ok ? mouse : 0);
         if (wheel && ok) SendMouse(MOUSEEVENTF_WHEEL, wheel * WHEEL_DELTA);
@@ -1163,7 +1171,7 @@ static void StartOnce(void)
     DeleteFileA(g_logPath);
     IniChanged();
     LoadConfig();
-    Log("Boiling Point controller mod 1.4");
+    Log("Boiling Point controller mod 1.5 test 1");
     HudInstall(HudScale(), 1);
     Log("%s", g_hudState);
 #ifdef BPC_TEST

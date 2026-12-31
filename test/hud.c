@@ -50,6 +50,49 @@ static int __cdecl RecFont(int *h, const char *n, int size, int w) { static int 
 static int __cdecl RecExt(int f, const char *s, int *z) { (void)f; (void)s; z[0] = 201; z[1] = 38; return 0; }
 static int __cdecl RecMsg(HWND w, UINT m, WPARAM p, LPARAM l) { (void)w; (void)m; (void)p; g_lp = l; return 1; }
 
+/* Runs the game's own scrolling code from its cursor check up to where the step is known. */
+static int g_ebp, g_edi;
+static void Scroll(void)
+{
+    static BYTE keep[13], land[13] = { 0x89, 0x2d, 0,0,0,0, 0x89, 0x3d, 0,0,0,0, 0xc3 };
+    BYTE *at = X + 0x40b00; void *from = X + 0x4095b; DWORD old;
+    *(int **)(land + 2) = &g_ebp; *(int **)(land + 8) = &g_edi;
+    VirtualProtect(at, 13, PAGE_EXECUTE_READWRITE, &old); memcpy(keep, at, 13); memcpy(at, land, 13);
+    __asm__ volatile("pushal\n movl %0, %%eax\n xorl %%ebx, %%ebx\n xorl %%ecx, %%ecx\n xorl %%edi, %%edi\n xorl %%ebp, %%ebp\n call *%%eax\n popal" : : "m"(from) : "memory", "cc");
+    memcpy(at, keep, 13);
+}
+static void Cursor(float x, float y) { *(float *)0x5b58bb98 = x; *(float *)0x5b58bb9c = y; }
+
+static void TestScreens(HMODULE px)
+{
+    int (*Fix)(void) = (void *)GetProcAddress(px, "FixScreens");
+    void (*Map)(float, float, int) = (void *)GetProcAddress(px, "TestMap");
+    void (*PadOn)(int) = (void *)GetProcAddress(px, "TestPadOn");
+    char s[32];
+    Cursor(400, 300); Scroll(); int a = g_ebp, b = g_edi; Cursor(700, 500); Scroll(); int c = g_ebp, d = g_edi;
+    Check(!a && !b && c == 17 && d == 17, "original map: scrolls 17 pixels near the corner");
+    Check(Fix() == 3 && Fix() == 3, "map and answer labels recognised, patched once");
+    Map(0, 0, 0); Cursor(400, 300); Scroll(); a = g_ebp; Cursor(700, 500); Scroll();
+    Check(!a && g_ebp == 17 && g_edi == 17, "with the mouse the map still scrolls at the edge");
+    Map(0, 0, 1); Scroll(); Check(!g_ebp && !g_edi, "with the controller the edge does nothing");
+    int x = 0, y = 0; Cursor(400, 300); Scroll();
+    LARGE_INTEGER t0, t1, f; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
+    for (int i = 0; i < 50; i++) { Sleep(10); Map(700, -350, 1); Scroll(); x += g_ebp; y += g_edi; }
+    QueryPerformanceCounter(&t1); float sec = (float)(t1.QuadPart - t0.QuadPart) / f.QuadPart;
+    Check(fabs(x - 700 * sec) < 15 && fabs(y + 350 * sec) < 10, "left stick scrolls at the set speed");
+    Check(*(int *)0x5b59432c == 1 && *(int *)0x5907aa8c == 0, "the game is told to scroll now");
+    *(DWORD *)0x5907aaa8 = 1234; BYTE *m = X + 0x40c88; DWORD (*Sound)(void) = (void *)(m + 5 + *(LONG *)(m + 1));
+    Check(m[0] == 0xe8 && Sound() == 0 && *(int *)0x5b59432c == 0, "no click sound and no arrow cursor with the controller");
+    Map(0, 0, 0); Check(Sound() == 1234, "click sound stays with the mouse"); *(DWORD *)0x5907aaa8 = 0;
+    Map(700, 0, 1); Sleep(300); Scroll(); Check(!g_ebp, "scrolling stops when the controller goes silent");
+
+    BYTE *l = X + 0x2d430; int (*Label)(char *, const char *, int) = (void *)(l + 5 + *(LONG *)(l + 1));
+    *(int *)0x5b565410 = 1;
+    PadOn(0); Label(s, "F%d", 2); Check(!strcmp(s, "F2"), "no controller: answers show F1, F2");
+    PadOn(1); Label(s, "F%d", 2); Check(!strcmp(s, "A"), "controller: the highlighted answer shows A");
+    Label(s, "F%d", 1); Check(!s[0], "and the others show nothing"); PadOn(0);
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -66,6 +109,7 @@ int main(int argc, char **argv)
     void (*Screen)(BYTE *) = (void *)GetProcAddress(px, "HudTestScreen");
     BYTE *(*View)(void) = (void *)GetProcAddress(px, "HudTestView");
     int (*FindTalk)(void) = (void *)GetProcAddress(px, "FindTalk"); Check(FindTalk && FindTalk() == 1, "the answer list of this game version is recognised");
+    TestScreens(px);
     const char *(*State)(void) = (void *)GetProcAddress(px, "HudTestState");
     Fn real = (Fn)(void *)GetProcAddress(ve, "HUD_AddObject_Text");
 
