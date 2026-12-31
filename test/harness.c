@@ -542,6 +542,48 @@ static void TestTalkMode(void)
     Hold(XINPUT_GAMEPAD_A, 0, 0, 80); Check("afterwards A jumps again", g_down[VK_SPACE] == 1 && !g_down[VK_RETURN], "space=%.0f enter=%.0f", g_down[VK_SPACE], g_down[VK_RETURN]); Zero();
 }
 
+/* Popups with a check mark and a cross. Answers are counted where the game would get them. */
+static void TestPopups(HMODULE px)
+{
+    void (*Is)(DWORD, int, int, int, float, float) = (void *)GetProcAddress(px, "TestPopupIs");
+    int (*Got)(int) = (void *)GetProcAddress(px, "TestAnswers");
+    static const struct { DWORD f; int buy, sell, up; float x, y; WORD b; int ms, yes, no, click, esc; const char *n; } k[] = {
+        { 0x22, 1, 0, -1, 80, 600, XINPUT_GAMEPAD_A, 80, 1, 0, 0, 0, "trade: A accepts, no click" },
+        { 0x22, 0, 2, -1, 80, 600, XINPUT_GAMEPAD_A, 80, 1, 0, 0, 0, "trade, selling: A accepts" },
+        { 0x22, 1, 0, -1, 80, 600, XINPUT_GAMEPAD_B, 80, 0, 1, 0, 0, "trade: B declines, no Esc" },
+        { 0x22, 1, 0, -1, 80, 600, XINPUT_GAMEPAD_A, 700, 0, 0, 1, 0, "trade: holding A = mouse button (drag)" },
+        { 0x22, 1, 0, -1, 480, 375, XINPUT_GAMEPAD_A, 80, 0, 0, 1, 0, "trade: A with the cursor on the cross = click" },
+        { 0x22, 1, 0, -1, 200, 20, XINPUT_GAMEPAD_A, 80, 0, 0, 1, 0, "trade: A on a tab = click" },
+        { 0x22, 1, 0, -1, 445, 600, XINPUT_GAMEPAD_A, 80, 0, 0, 1, 0, "trade: A on a scroll bar = click" },
+        { 0x22, 1, 0, -1, 80, 600, XINPUT_GAMEPAD_START, 80, 0, 0, 0, 1, "trade: Start stays Esc" },
+        { 0x22, 0, 0, -1, 80, 600, XINPUT_GAMEPAD_A, 80, 0, 0, 1, 0, "trade without popup: A = click" },
+        { 0x22, 0, 0, -1, 80, 600, XINPUT_GAMEPAD_B, 80, 0, 0, 0, 1, "trade without popup: B = Esc" },
+        { 0x100002, 0, 0, 0, 80, 200, XINPUT_GAMEPAD_A, 80, 1, 0, 0, 0, "upgrade: A accepts" },
+        { 0x100002, 0, 0, 1, 80, 200, XINPUT_GAMEPAD_B, 80, 0, 1, 0, 0, "upgrade: B declines" },
+        { 0x100002, 0, 0, -1, 80, 200, XINPUT_GAMEPAD_A, 80, 0, 0, 1, 0, "upgrade without popup: A = click" },
+        { 0x2000022, 0, 0, -1, 200, 20, XINPUT_GAMEPAD_A, 80, 1, 0, 0, 0, "how many: A accepts" },
+        { 0x2000022, 1, 0, -1, 80, 600, XINPUT_GAMEPAD_B, 80, 0, 1, 0, 0, "how many: B declines" },
+        { 0x4000022, 1, 0, -1, 80, 600, XINPUT_GAMEPAD_A, 80, 0, 0, 1, 0, "help window on top: A = click" } };
+    Disable(1); Sleep(40);
+    for (int i = 0; i < (int)(sizeof k / sizeof *k); i++) {
+        Is(0, 0, 0, -1, 0, 0); Sleep(30); Is(k[i].f, k[i].buy, k[i].sell, k[i].up, k[i].x, k[i].y);
+        Centre(); Sleep(320); Pump(); Got(0); Got(1); Zero(); ZeroMemory(g_msg, sizeof g_msg);
+        Pad(k[i].b, 0, 0, 0, 0, 0, 0); Sleep(k[i].ms); Pump(); Pad(0, 0, 0, 0, 0, 0, 0); Sleep(80); Pump();
+        const int yes = Got(1), no = Got(0), c = g_msg[1], u = g_msg[2], e = g_down[VK_ESCAPE];
+        Check(k[i].n, yes == k[i].yes && no == k[i].no && c == k[i].click && u == c && e == k[i].esc, "yes/no=%.0f click/esc=%.0f", yes * 10 + no, c * 10 + e);
+    }
+    /* the click that opens the popup, and a drag with the stick */
+    Is(0x22, 0, 0, -1, 80, 600); Sleep(60); Is(0x22, 1, 0, -1, 80, 600); Sleep(40); Got(1); ZeroMemory(g_msg, sizeof g_msg);
+    Pad(XINPUT_GAMEPAD_A, 0, 0, 0, 0, 0, 0); Sleep(60); Pad(0, 0, 0, 0, 0, 0, 0); Sleep(60); Pump(); int early = Got(1);
+    Check("a tap right after the popup appears does nothing", !early && !g_msg[1], "yes=%.0f click=%.0f", early, g_msg[1]);
+    Sleep(300); Centre(); Pump(); ZeroMemory(g_msg, sizeof g_msg); POINT a, b; GetCursorPos(&a);
+    Pad(XINPUT_GAMEPAD_A, 0, 0, 1, 0, 0, 0); Sleep(80); GetCursorPos(&b); Sleep(220); Pump(); POINT d; GetCursorPos(&d);
+    int down = g_msg[1], up = g_msg[2]; Pad(0, 0, 0, 0, 0, 0, 0); Sleep(60); Pump(); early = Got(1);
+    Check("dragging: the cursor waits for the button", labs(b.x - a.x) < 20 && d.x - a.x > 40, "%.0f px, then %.0f", b.x - a.x, d.x - a.x);
+    Check("dragging: button stays down, nothing accepted", down == 1 && !up && g_msg[2] == 1 && !early, "down=%.0f yes=%.0f", down, early);
+    Is(0, 0, 0, -1, 0, 0); Enable(1); Sleep(60); Pump(); Zero();
+}
+
 static void TestMapMode(HMODULE px)
 {
     void (*Fixed)(int) = (void *)GetProcAddress(px, "TestMapFixed"); float (*Speed)(int) = (void *)GetProcAddress(px, "TestMapSpeed");
@@ -613,7 +655,7 @@ int main(int argc, char **argv)
     Enable(2);                          /* mouse on, as during gameplay */
     Pad(0, 0, 0, 0, 0, 0, 0); Sleep(300);
 
-    if (argc > 2) { TestLoot(); TestVehicleMenu(); TestTalkMode(); TestMapMode(px); printf("\n%d failure(s), loot, conversation and map tests only\n", g_fail); ExitProcess(g_fail ? 1 : 0); }
+    if (argc > 2) { TestLoot(); TestVehicleMenu(); TestTalkMode(); TestMapMode(px); TestPopups(px); printf("\n%d failure(s), loot, conversation and map tests only\n", g_fail); ExitProcess(g_fail ? 1 : 0); }
 
     Run(60, 0.7);
     printf("      idle detail:"); for (int i = 0; i < NID; i++) printf(" %x=%.3f", ids[i], acc[i]); puts("");
@@ -690,7 +732,7 @@ int main(int argc, char **argv)
     TestStale();
     TestMenu();
     TestTalkMode();
-    TestMapMode(px);
+    TestMapMode(px); TestPopups(px);
 
     Pad(XINPUT_GAMEPAD_A, 0, 255, 0, 1, 0, 0); Pump(); g_up[VK_SPACE] = 0;
     Connect(0); Sleep(60); Pump(); Run(60, 0.3);

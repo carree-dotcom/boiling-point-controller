@@ -109,6 +109,43 @@ static void TestScreens(HMODULE px)
     *(int *)0x5b561114 = font0; *add = add0; *ext = ext0;
 }
 
+/* Answers the popups through the game's own message function. Only the last step, where the
+ * game would buy or cancel, is replaced by code that notes which of the two it was. */
+static int g_said;
+static void Note(DWORD at, int what, DWORD back)
+{
+    BYTE c[15] = { 0xc7, 0x05, 0,0,0,0, 0,0,0,0, 0xc3 }; DWORD old; BYTE *p = X + at;
+    *(int **)(c + 2) = &g_said; c[6] = (BYTE)what;
+    if (back) { c[10] = 0xe9; *(LONG *)(c + 11) = (LONG)(back - at - 15); }
+    VirtualProtect(p, 15, PAGE_EXECUTE_READWRITE, &old); memcpy(p, c, 15);
+}
+static int g_wide;
+static int __cdecl PopExt(int f, const char *s, int *z) { (void)f; g_wide = (int)strlen(s); z[0] = 15 * g_wide; z[1] = 20; return 0; }
+static void TestPopupAnswers(HMODULE px)
+{
+    int (*Find)(void) = (void *)GetProcAddress(px, "FindPopup"); void (*Answer)(HWND, int) = (void *)GetProcAddress(px, "Answer");
+    static BYTE pub[0x3000]; void **ext = *(void ***)(X + 0x59332), *ext0 = *ext; BYTE **scr = (BYTE **)0x5b5d6474, *scr0 = *scr; DWORD old;
+    Check(Find() == 1, "the popups of this game version are recognised"); if (!Find()) return;
+    VirtualProtect(ext, 4, PAGE_READWRITE, &old); *ext = (void *)PopExt; *(int *)(pub + 0x28) = 1280; *(int *)(pub + 0x2c) = 720; *scr = pub;
+    *(const char **)0x5b58c9d8 = "Confirm"; *(const char **)0x5b58c9dc = "Combine these"; *(const char **)0x5b58c9e0 = "Repair";
+    Note(0x51eb0, 1, 0); Note(0x52080, 2, 0); Note(0x4bf20, 3, 0); Note(0x4c050, 4, 0); Note(0x53f36, 5, 0x54032); Note(0x54055, 6, 0x54084);
+    volatile DWORD *flags = (volatile DWORD *)0x5b561104; volatile LONG *buy = (volatile LONG *)0x5b583658, *up = (volatile LONG *)0x5b583704;
+    volatile float *at = (volatile float *)0x5b58bb98;
+    static const struct { DWORD f; int buy, up, yes, want; const char *n; } k[] = {
+        { 0x20, 1, -1, 1, 1, "trade: accept reaches the game's buy function" }, { 0x20, 1, -1, 0, 2, "trade: decline reaches its cancel function" },
+        { 0x20, 0, -1, 1, 0, "trade without popup: nothing happens" },
+        { 0x2000020, 0, -1, 1, 3, "how many: accept" }, { 0x2000020, 0, -1, 0, 4, "how many: decline" },
+        { 0x100000, 0, 0, 1, 5, "upgrade: accept hits the check mark" }, { 0x100000, 0, 0, 0, 6, "upgrade: decline hits the cross" },
+        { 0x100000, 0, 1, 1, 5, "upgrade, longer text: accept" }, { 0x100000, 0, 1, 0, 6, "upgrade, longer text: decline" },
+        { 0x100000, 0, -1, 1, 0, "upgrade without popup: nothing happens" } };
+    for (int i = 0; i < (int)(sizeof k / sizeof *k); i++) {
+        *flags = k[i].f; *buy = k[i].buy; *up = k[i].up; at[0] = 700; at[1] = 300; g_said = 0;
+        Answer(NULL, k[i].yes); Check(g_said == k[i].want && at[0] == 700 && at[1] == 300, k[i].n);
+        if (g_said != k[i].want) printf("      got %d, want %d, cursor %.0f,%.0f\n", g_said, k[i].want, at[0], at[1]);
+    }
+    *flags = 0; *buy = 0; *up = 0; at[0] = at[1] = 0; *ext = ext0; *scr = scr0;
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -126,6 +163,7 @@ int main(int argc, char **argv)
     BYTE *(*View)(void) = (void *)GetProcAddress(px, "HudTestView");
     int (*FindTalk)(void) = (void *)GetProcAddress(px, "FindTalk"); Check(FindTalk && FindTalk() == 1, "the answer list of this game version is recognised");
     TestScreens(px);
+    TestPopupAnswers(px);
     const char *(*State)(void) = (void *)GetProcAddress(px, "HudTestState");
     Fn real = (Fn)(void *)GetProcAddress(ve, "HUD_AddObject_Text");
 

@@ -71,7 +71,7 @@ static const char *const kLayer[B_COUNT] = {
     [B_UP] = "P", [B_DOWN] = "TAB", [B_LEFT] = "J", [B_RIGHT] = "H" };
 
 typedef struct {
-    int enabled, analogMove, invertY, log, menuCursor, vehicleTriggers, prompts, backLayer;
+    int enabled, analogMove, invertY, log, menuCursor, vehicleTriggers, prompts, backLayer, popupButtons;
     float lookX, lookY, lookCurve, dzLeft, dzRight, trigger, moveCurve, strafeScale;
     float cursorSpeed, dpadSpeed, mapSpeed, dzTrigger, holdTime;
     Action map[MODE_COUNT][B_COUNT], hold[B_COUNT], layer[B_COUNT];
@@ -172,6 +172,7 @@ static void LoadConfig(void)
     c.vehicleTriggers = IniF("VehicleTriggers", 1, 0, 1) != 0;
     c.prompts     = IniF("ButtonPrompts", 1, 0, 1) != 0;
     c.backLayer   = IniF("BackLayer", 1, 0, 1) != 0;
+    c.popupButtons = IniF("PopupButtons", 1, 0, 1) != 0;
     c.holdTime    = IniF("HoldTime", 0.35f, 0.1f, 2);
     c.dzTrigger   = IniF("ThrottleDeadzone", 0.12f, 0, 0.9f);
     g_cfg.log = c.log;
@@ -239,6 +240,7 @@ int FixTextFit(void);
 
 #include "talk.c"
 #include "map.c"
+#include "popup.c"
 
 static void FindEngine(void)
 {
@@ -255,6 +257,7 @@ static void FindEngine(void)
     HookKeyNames(v);
     if (!FindTalk()) Log("answer list not recognised, no conversation mode");
     if (FixScreens() != 3) Log("map or answer labels not recognised (%d)", g_labelFixed | g_mapFixed << 1);
+    if (!FindPopup()) Log("popups not recognised, A and B click and press Esc there");
     if (!g_kmGetFlag) Log("kmGetFlag not found, no menu mode");
     if (!g_clGetFocus || !g_clEnt) Log("clGetFocus or cl_ent not found, no vehicle mode");
 }
@@ -709,7 +712,7 @@ static void TakeEntry(int code)
 }
 
 enum { S_NONE, S_WAIT, S_ACT };         /* S_WAIT: tap or hold, not known yet */
-static struct { int state; Action act, hold; DWORD t; } g_btn[B_COUNT];
+static struct { int state; Action act, hold; DWORD t; BOOL accept; } g_btn[B_COUNT];
 static BOOL g_layerUsed;
 
 static void Start(int i, Action a, int *wheel)
@@ -791,6 +794,14 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
     const int talk = mode == MODE_TALK ? TalkState() : 0;
     const BOOL useLayer = c.backLayer && mode != MODE_MENU && mode != MODE_TALK;
     const BOOL layer = useLayer && (p->wButtons & XINPUT_GAMEPAD_BACK) && held[B_BACK] != 2;
+    /* A popup with a check mark and a cross: a tap of the click button accepts. Holding it or
+     * moving the cursor is still a drag, so more things can be moved while the popup is there. */
+    static int popupWas;
+    static DWORD popupSince;
+    const int popup = mode == MODE_MENU && c.popupButtons ? PopupState() : POP_NONE;
+    if (popup != popupWas) { popupWas = popup; popupSince = now; }
+    const BOOL moving = lx || ly || (p->wButtons & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT));
+    BOOL waiting = FALSE;
     for (int i = 0; i < B_COUNT; i++) {
         BOOL on = i == B_LT ? p->bLeftTrigger >= c.trigger * 255
                 : i == B_RT ? p->bRightTrigger >= c.trigger * 255
@@ -799,7 +810,15 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
             g_btn[i].t = now;
             g_btn[i].act = c.map[mode][i];
             g_btn[i].hold.type = ACT_NONE;
-            if (mode == MODE_TALK) {
+            g_btn[i].accept = FALSE;
+            const Action a = c.map[mode][i];
+            if (popup && a.type == ACT_MOUSE && a.code == 0 && !OnControl(popup)) {
+                g_btn[i].accept = now - popupSince >= 250;  /* not the click that opened it */
+                g_btn[i].state = S_WAIT;
+            } else if (popup && a.type == ACT_KEY && a.code == VK_ESCAPE && i != B_START) {
+                g_btn[i].state = S_NONE;
+                SendAnswer(0);
+            } else if (mode == MODE_TALK) {
                 g_btn[i].state = S_NONE;
                 if (talk) TalkButton(c.map[mode][i], talk, now);
             } else if (useLayer && i == B_BACK) {
@@ -818,12 +837,17 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
         if (on && held[i] != 2) {
             if (g_btn[i].state == S_WAIT && g_btn[i].hold.type != ACT_NONE && now - g_btn[i].t >= c.holdTime * 1000)
                 Start(i, g_btn[i].hold, &wheel);
+            if (g_btn[i].state == S_WAIT && mode == MODE_MENU) {
+                if (now - g_btn[i].t >= (moving ? 120 : c.holdTime * 1000)) Start(i, g_btn[i].act, &wheel);
+                else waiting = TRUE;
+            }
             if (g_btn[i].state == S_ACT && g_btn[i].act.type == ACT_KEY) want[g_btn[i].act.code & 255] = 1;
             if (g_btn[i].state == S_ACT && g_btn[i].act.type == ACT_MOUSE) mouse |= 1 << g_btn[i].act.code;
         }
         if (!on) {
             if (held[i] == 1 && g_btn[i].state == S_WAIT) {     /* it was a tap */
-                if (i == B_BACK && (g_layerUsed || now - g_btn[i].t >= 500)) ;
+                if (mode == MODE_MENU) { if (g_btn[i].accept) SendAnswer(1); }
+                else if (i == B_BACK && (g_layerUsed || now - g_btn[i].t >= 500)) ;
                 else if (g_btn[i].act.type == ACT_STANCE) ChangeStance(g_btn[i].act.code);
                 else if (g_btn[i].act.type == ACT_LOOT) TakeEntry(g_btn[i].act.code);
                 else Tap(g_btn[i].act);
@@ -842,6 +866,7 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
         if (p->wButtons & XINPUT_GAMEPAD_DPAD_RIGHT) x += c.dpadSpeed;
         if (p->wButtons & XINPUT_GAMEPAD_DPAD_UP)    y -= c.dpadSpeed;
         if (p->wButtons & XINPUT_GAMEPAD_DPAD_DOWN)  y += c.dpadSpeed;
+        if (waiting) x = y = 0;         /* a drag must start where A was pressed */
         /* Before a click or wheel step, pull the cursor into the window too. */
         BOOL ok = TRUE;
         if (x || y || (mouse & ~g_click) || wheel) ok = MoveCursor(x, y, dt);
@@ -1253,7 +1278,7 @@ static void StartOnce(void)
     DeleteFileA(g_logPath);
     IniChanged();
     LoadConfig();
-    Log("Boiling Point controller mod 1.6");
+    Log("Boiling Point controller mod 1.7 test 1");
     HudInstall(HudScale(), 1);
     Log("%s", g_hudState);
 #ifdef BPC_TEST
