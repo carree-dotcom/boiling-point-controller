@@ -32,8 +32,9 @@
 /* ACT_STANCE: code 1 = crouch on / off, 2 = prone on / off.
  * ACT_LOOT: an entry of the list in the bottom right corner, only while it is there. Code 0 =
  * take everything, or the second entry at a vehicle (the trunk); 3, 4 = that entry at a vehicle.
- * ACT_BAR: choose from the quick select bar while held, only in [Hold]. */
-enum { ACT_NONE, ACT_KEY, ACT_MOUSE, ACT_WHEEL, ACT_STANCE, ACT_LOOT, ACT_BAR };
+ * ACT_BAR: choose from the quick select bar while held, only in [Hold].
+ * ACT_LIST: choose from the list in the bottom right corner while held, only in [Hold]. */
+enum { ACT_NONE, ACT_KEY, ACT_MOUSE, ACT_WHEEL, ACT_STANCE, ACT_LOOT, ACT_BAR, ACT_LIST };
 typedef struct { int type, code; } Action;
 
 enum { B_A, B_B, B_X, B_Y, B_LB, B_RB, B_LT, B_RT, B_BACK, B_START, B_L3, B_R3,
@@ -64,7 +65,7 @@ static const struct { const char *name, *def[MODE_COUNT]; WORD mask; } kButtons[
 };
 
 /* On foot: what a button does when held for HoldTime. NULL = nothing special. */
-static const char *const kHold[B_COUNT] = { [B_LB] = "WEAPONBAR", [B_X] = "0", [B_B] = "PRONE", [B_Y] = "TAKEALL",
+static const char *const kHold[B_COUNT] = { [B_LB] = "WEAPONBAR", [B_RB] = "ACTIONS", [B_X] = "0", [B_B] = "PRONE", [B_Y] = "TAKEALL",
     [B_UP] = "VEHICLE3", [B_DOWN] = "VEHICLE4" };
 /* While Back is held, on foot and in vehicles. NULL = the button's normal action. */
 static const char *const kLayer[B_COUNT] = {
@@ -72,7 +73,7 @@ static const char *const kLayer[B_COUNT] = {
     [B_UP] = "P", [B_DOWN] = "TAB", [B_LEFT] = "J", [B_RIGHT] = "H" };
 
 typedef struct {
-    int enabled, analogMove, invertY, log, menuCursor, vehicleTriggers, prompts, backLayer, popupButtons;
+    int enabled, analogMove, invertY, log, menuCursor, vehicleTriggers, prompts, backLayer, popupButtons, saveName;
     float lookX, lookY, lookCurve, dzLeft, dzRight, trigger, moveCurve, strafeScale;
     float carLook, carLookBack;
     float cursorSpeed, dpadSpeed, mapSpeed, dzTrigger, holdTime;
@@ -112,7 +113,7 @@ static Action ParseAction(const char *s)
         { "HOME", ACT_KEY, VK_HOME }, { "END", ACT_KEY, VK_END },
         { "INSERT", ACT_KEY, VK_INSERT }, { "DELETE", ACT_KEY, VK_DELETE },
         { "PAUSE", ACT_KEY, VK_PAUSE }, { "CROUCH", ACT_STANCE, 1 }, { "PRONE", ACT_STANCE, 2 }, { "TAKEALL", ACT_LOOT, 0 },
-        { "VEHICLE3", ACT_LOOT, 3 }, { "VEHICLE4", ACT_LOOT, 4 }, { "WEAPONBAR", ACT_BAR, 0 },
+        { "VEHICLE3", ACT_LOOT, 3 }, { "VEHICLE4", ACT_LOOT, 4 }, { "WEAPONBAR", ACT_BAR, 0 }, { "ACTIONS", ACT_LIST, 0 },
         { "NUMPLUS", ACT_KEY, VK_ADD }, { "NUMMINUS", ACT_KEY, VK_SUBTRACT },
     };
     Action a = { ACT_NONE, 0 };
@@ -177,6 +178,7 @@ static void LoadConfig(void)
     c.prompts     = IniF("ButtonPrompts", 1, 0, 1) != 0;
     c.backLayer   = IniF("BackLayer", 1, 0, 1) != 0;
     c.popupButtons = IniF("PopupButtons", 1, 0, 1) != 0;
+    c.saveName = IniF("SaveName", 1, 0, 1) != 0;
     c.holdTime    = IniF("HoldTime", 0.35f, 0.1f, 2);
     c.dzTrigger   = IniF("ThrottleDeadzone", 0.12f, 0, 0.9f);
     g_cfg.log = c.log;
@@ -246,8 +248,10 @@ int FixTextFit(void);
 #include "talk.c"
 #include "map.c"
 #include "popup.c"
+#include "savename.c"
 #include "carlook.c"
 #include "weapons.c"
+#include "actions.c"
 
 static void FindEngine(void)
 {
@@ -265,6 +269,8 @@ static void FindEngine(void)
     if (!FindTalk()) Log("answer list not recognised, no conversation mode");
     if (FixScreens() != 3) Log("map or answer labels not recognised (%d)", g_labelFixed | g_mapFixed << 1);
     if (!FindPopup()) Log("popups not recognised, A and B click and press Esc there");
+    if (!FindSaveName()) Log("save screen not recognised, new saves need a keyboard");
+    if (!FindList()) Log("corner list not recognised, ACTIONS does nothing");
     if (!g_kmGetFlag) Log("kmGetFlag not found, no menu mode");
     if (!g_clGetFocus || !g_clEnt) Log("clGetFocus or cl_ent not found, no vehicle mode");
 }
@@ -297,7 +303,11 @@ static volatile LONG g_polls;           /* counts the engine's input polls */
  *
  * At a vehicle the same corner shows what you can do with it: F1 get in, F2 the trunk, and F3
  * and F4 when you carry something useful. Same kind of entries, 10 of them, and the vehicle's
- * number as a DWORD. */
+ * number as a DWORD.
+ *
+ * Someone who does not trust you can be talked round there too: F1 fraud, F2 graft. The game
+ * then uses the keys only for that, so TAKEALL and VEHICLE must not press them: F2 is the trunk
+ * and graft. The button with ACTIONS chooses from all these lists, see actions.c. */
 #define ID_F2      0x94
 #define ID_TAKEALL 0x9e
 static volatile LONG g_loot;            /* bit 0 = take all is there, bits 2 to 4 = that entry of a vehicle */
@@ -332,6 +342,8 @@ static void UpdateLoot(void)
                     if (n >= 2 && n <= 4 && *(const DWORD *)(const void *)(e + 8)) loot |= 1 << n;
                 }
         }
+        const BYTE *open = (const BYTE *)(void *)GetProcAddress((HMODULE)(void *)g, "?auIsOpened@@YAHXZ");
+        if (open && *open == 0xa1 && open[5] == 0xc3 && **(const int *const *)(const void *)(open + 1)) loot = 0;
         if (ok != found) { found = ok; Log(ok ? "loot list found" : "loot list not recognised, TAKEALL and VEHICLE do nothing"); }
     }
     g_loot = loot;
@@ -731,6 +743,7 @@ static void Start(int i, Action a, int *wheel)
     if (a.type == ACT_STANCE) ChangeStance(a.code);
     if (a.type == ACT_LOOT) TakeEntry(a.code);
     if (a.type == ACT_BAR) BarOpen();
+    if (a.type == ACT_LIST) ListOpen();
 }
 
 static void ForgetButtons(void)
@@ -739,6 +752,7 @@ static void ForgetButtons(void)
     g_queued = g_phase = 0;
     g_check.on = 0;
     BarCancel();
+    ListCancel();
 }
 
 static void Neutral(void)
@@ -821,8 +835,15 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
                 : (p->wButtons & kButtons[i].mask) != 0;
         /* The D-pad belongs to the quick select bar while its button is down. What is still down
          * afterwards must not do anything: left is quick save. */
-        if (g_barRead && i >= B_UP && i <= B_RIGHT && g_btn[i].hold.type != ACT_BAR) {
+        if ((g_barRead || g_listHeld) && i >= B_UP && i <= B_RIGHT && g_btn[i].hold.type != ACT_BAR && g_btn[i].hold.type != ACT_LIST) {
             held[i] = on ? 2 : 0;
+            g_btn[i].state = S_NONE;
+            continue;
+        }
+        if (i == B_B && on && !held[i] && g_listOpen) {     /* never mind */
+            ListCancel();
+            g_listHeld = TRUE;
+            held[i] = 2;
             g_btn[i].state = S_NONE;
             continue;
         }
@@ -847,7 +868,12 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
             } else {
                 BOOL special = layer && c.layer[i].type != ACT_NONE;
                 if (layer) g_layerUsed = TRUE;
-                if (!special && mode == MODE_FOOT) g_btn[i].hold = c.hold[i];
+                /* A list can also come up in a car: fraud and graft at a road block. */
+                if (!special && (mode == MODE_FOOT || (mode == MODE_VEHICLE && c.hold[i].type == ACT_LIST))) g_btn[i].hold = c.hold[i];
+                if (g_btn[i].hold.type == ACT_LIST) {
+                    if (ListReady()) g_listHeld = TRUE;
+                    else g_btn[i].hold.type = ACT_NONE;
+                }
                 /* Nothing to take: a normal button, also when held (placing TNT needs that). */
                 if (g_btn[i].hold.type == ACT_LOOT && !LootKey(g_btn[i].hold.code)) g_btn[i].hold.type = ACT_NONE;
                 if (g_btn[i].hold.type == ACT_BAR) {
@@ -860,7 +886,7 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
         }
         if (on && held[i] != 2) {
             if (g_btn[i].state == S_WAIT && g_btn[i].hold.type != ACT_NONE &&
-                (now - g_btn[i].t >= c.holdTime * 1000 || (g_btn[i].hold.type == ACT_BAR && sideways)) &&
+                (now - g_btn[i].t >= c.holdTime * 1000 || ((g_btn[i].hold.type == ACT_BAR || g_btn[i].hold.type == ACT_LIST) && sideways)) &&
                 (g_btn[i].hold.type != ACT_BAR || g_barFresh))
                 Start(i, g_btn[i].hold, &wheel);
             if (g_btn[i].state == S_WAIT && mode == MODE_MENU) {
@@ -874,8 +900,12 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
             if (g_btn[i].state == S_ACT && g_btn[i].act.type == ACT_BAR) {
                 const Action key = { ACT_KEY, BarClose() };
                 if (key.code) Tap(key);
+            } else if (g_btn[i].state == S_ACT && g_btn[i].act.type == ACT_LIST) {
+                const Action key = { ACT_KEY, ListClose() };
+                if (key.code) Tap(key);
             } else if (held[i] == 1 && g_btn[i].state == S_WAIT) {      /* it was a tap */
                 if (g_btn[i].hold.type == ACT_BAR) BarCancel();
+                if (g_btn[i].hold.type == ACT_LIST) ListCancel();
                 if (mode == MODE_MENU) { if (g_btn[i].accept) SendAnswer(1, 0); }
                 else if (i == B_BACK && (g_layerUsed || now - g_btn[i].t >= 500)) ;
                 else if (g_btn[i].act.type == ACT_STANCE) ChangeStance(g_btn[i].act.code);
@@ -887,7 +917,8 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
         held[i] = !on ? 0 : held[i] == 2 ? 2 : 1;
     }
     static BOOL barStick;               /* do not look around with what is left of the last step */
-    if (g_barSlot) { BarMove(rx, p->wButtons, now); barStick = TRUE; }
+    if (g_listOpen) { ListMove(rx, p->wButtons, now); barStick = TRUE; }
+    else if (g_barSlot) { BarMove(rx, p->wButtons, now); barStick = TRUE; }
     if (!rx && !ry) barStick = FALSE;
     if (barStick) rx = ry = 0;
     RunQueue(want, &mouse, &wheel);
@@ -908,6 +939,7 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
         g_mapWas = map;
         ApplyKeys(want);
         ApplyClicks(ok ? mouse : 0);
+        if (c.saveName) SaveClick(ok && (mouse & 1), now);
         if (wheel && ok) SendMouse(MOUSEEVENTF_WHEEL, wheel * WHEEL_DELTA);
         EnterCriticalSection(&g_lock);
         ZeroMemory(&g_pad, sizeof g_pad);
@@ -1123,6 +1155,7 @@ static HRESULT WINAPI M_GetState(IDirectInputDeviceA *t, DWORD cb, LPVOID out)
         ReadBinding(ID_UPRIGHT, &g_keyUpright);
         ReadBinding(ID_SKIP, &g_keySkip);
         ReadBinding(ID_TAKEALL, &g_keyLoot);
+        for (int i = 0; i < LIST_SIZE; i++) ReadBinding(ID_F1 + i, &g_keyF[i]);
         for (int i = 0; i < 3; i++) ReadBinding(ID_F2 + i, &g_keyVeh[i]);
         for (int i = 0; i < 10; i++) ReadBinding(ID_SLOT1 + i, &g_keySlot[i]);
     }
@@ -1346,7 +1379,7 @@ static void StartOnce(void)
     DeleteFileA(g_logPath);
     IniChanged();
     LoadConfig();
-    Log("Boiling Point controller mod 1.8");
+    Log("Boiling Point controller mod 1.9 test 1");
     HudInstall(HudScale(), 1);
     Log("%s", g_hudState);
 #ifdef BPC_TEST

@@ -57,11 +57,18 @@ changes the amount by 1 and down / up by 10; hold it to repeat. `PopupButtons=0`
 `MenuCursor=0` and `VehicleTriggers=0` in `controller.ini` switch these off.
 `controller.log` records every mode change, useful if a screen is not recognised.
 
+## Saving without a keyboard
+
+The game only saves in a place that has a name, and a name takes a keyboard. When you click an empty place on the
+load / save screen with the controller, the mod types a name for you: SAVE 4 to SAVE 16, after the place. Then choose Save.
+The game adds the date and time itself. With a keyboard you can still change the name. The first three places belong to
+quick save. `SaveName=0` switches this off. Code: `src/savename.c`.
+
 ## Holding buttons
 
 | Setting in `controller.ini` | What it does |
 | --- | --- |
-| `[Hold]` | On foot, holding a button for `HoldTime` does something else. Default: hold LB chooses from the quick select bar (see below), hold X puts the weapon away, hold B goes prone, hold Y takes everything or opens a car's trunk (see below). The normal action then comes when you let go. |
+| `[Hold]` | On foot, holding a button for `HoldTime` does something else. Default: hold LB chooses from the quick select bar, hold RB from the actions in the bottom right corner (see below), hold X puts the weapon away, hold B goes prone, hold Y takes everything or opens a car's trunk (see below). The normal action then comes when you let go. |
 | `[BackLayer]` | Hold Back and press another button: phone (A), binoculars (B), ammo type (X), notepad (Y), cameras (LB, RB, R3), hero parameters, mini map, sleep, time (D-pad up, down, left, right). A tap on Back still opens the objectives. `BackLayer=0` switches it off. |
 
 `WEAPONBAR` (hold LB) shows the game's quick select bar for as long as you hold it. Move with the right stick or D-pad
@@ -71,7 +78,15 @@ presses the number key of the slot, so an item such as a medkit is used at once,
 A tap on LB is still the previous weapon; LB and RB step through the same slots, and the bar shows up for two seconds
 when that changes the weapon. Code: `src/weapons.c`.
 
-`TAKEALL` (hold Y) works while the game shows the contents of a container or body in the bottom right corner. It
+`ACTIONS` (hold RB) chooses from the list in the bottom right corner. The game puts everything there that you can do with
+what is in front of you: get into a vehicle, open its trunk, refuel or repair it, take one item or all items from a
+container or body, and fraud and graft with someone who does not trust you. While you hold RB the chosen entry has green
+text and the others are darker. Move with the right stick or D-pad left / right, let go to do it. **Letting go without
+moving does the first entry.** B closes it without doing anything. If the chosen entry disappears before you let go,
+nothing happens. A tap on RB is still the next weapon, and without a list RB is a normal button. The mod presses the
+function key (F1 to F12) of the entry. Code: `src/actions.c`.
+
+`TAKEALL` (hold Y) is a shortcut that works while the game shows the contents of a container or body in the bottom right corner. It
 presses F12, the game's own key for taking everything. Without that list Y is a normal button, also when you hold it,
 which the game needs for placing TNT. The mod reads from `game.dll` whether the list is there.
 

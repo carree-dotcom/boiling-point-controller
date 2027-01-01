@@ -185,6 +185,69 @@ static void TestBarReal(HMODULE px)
     Check(lit == 3 && dark == 0, "the HUD highlights slot 3 if it is filled");
 }
 
+/* The save screen, by the game's own code for keys. Only the sounds, the width of text and
+ * rand() are fake: they need a running game. */
+static int __cdecl FakeExtent(int font, const char *s, int *wh) { (void)font; wh[0] = 10 * (int)strlen(s); wh[1] = 20; return 1; }
+static struct { DWORD at; BYTE was[4]; } g_kept[32]; static int g_keeps;     /* everything faked is put back: other tests use it */
+static void Put(DWORD at, const void *what) { DWORD old; BYTE *p = (BYTE *)(ULONG_PTR)at; VirtualProtect(p, 4, PAGE_EXECUTE_READWRITE, &old); g_kept[g_keeps].at = at; memcpy(g_kept[g_keeps++].was, p, 4); memcpy(p, what, 4); }
+static void PutBack(void) { while (g_keeps) { g_keeps--; memcpy((void *)(ULONG_PTR)g_kept[g_keeps].at, g_kept[g_keeps].was, 4); } }
+static void PutP(DWORD at, void *f) { Put(at, &f); }
+static void Stub(DWORD at) { Put(at, "\x31\xc0\xc3\xc3"); }
+static void TestSaveName(HMODULE px)
+{
+    int (*Find)(void) = (void *)GetProcAddress(px, "FindSaveName"); void (*Name)(HWND) = (void *)GetProcAddress(px, "FillSaveName");
+    void (*At)(float, float) = (void *)GetProcAddress(px, "TestClickAt");
+    Check(Find && Find() == 1, "the save screen of this game version is recognised"); if (!Find || !Find()) return;
+    float unit = 1; PutP(0x5906b018, (void *)FakeExtent); PutP(0x5906b29c, (void *)GetAsyncKeyState); Put(0x5b492edc, &unit); Put(0x5b492ee0, &unit);
+    Stub(0x5905911a); Stub(0x59059120); Stub(0x5905b6fe);
+    *(BYTE *)0x5b5d5de4 = 1;
+    BYTE *page = (BYTE *)0x59de39b0 + 3 * 0x19ecf0, *box = page + 0x34 + 6 * 0x84bc;
+    int *place = (int *)(page + 0x59f8269c - 0x59de39b0), *caret = (int *)(box + 0x45c);
+    float *r = (float *)(box + 0x424); r[0] = 310; r[1] = 190; r[2] = 477; r[3] = 316;
+    strcpy((char *)box, "MAPBOX"); *(float *)(box + 0x448) = 10; *(int *)0x59de39a8 = 3;
+    *(BYTE *)0x59de3989 = 1; *(BYTE *)0x59de392a = 1; *(BYTE *)0x59de3988 = 0; *(BYTE *)0x5b5941d0 = 0; *(int *)0x5b5947d8 = 0;
+    #define TEXT_OF(n) ((char *)box + 0x498 + (n) * 0x200)
+    #define TRY(n) (*place = (n), *caret = 0, TEXT_OF(n)[0] = 0, Name(NULL), TEXT_OF(n))
+    At(400, 300);
+    const char *s = TRY(3); printf("      \"%s\"\n", s); Check(!strcmp(s, "SAVE 4") && *caret == 6, "empty place 4 gets the name SAVE 4, by the game's own typing");
+    s = TRY(15); Check(!strcmp(s, "SAVE 16"), "the last place gets SAVE 16");
+    strcpy(TEXT_OF(4), "MINE"); *place = 4; *caret = 4; Name(NULL); Check(!strcmp(TEXT_OF(4), "MINE"), "a place with a name keeps it");
+    int none = 1; for (int i = 0; i < 3; i++) none &= !*TRY(i); Check(none, "quick save places get no name");
+    none = !*TRY(-1); *place = 16; Name(NULL); Check(none, "nothing selected: nothing happens");
+    At(100, 260); Check(!*TRY(5), "a click on a button next to the list gives no name"); At(400, 300);
+    *(int *)0x5b5947d8 = 2; Check(!*TRY(5), "a question on top: no name"); *(int *)0x5b5947d8 = 0;
+    *(BYTE *)0x59de392a = 0; Check(!*TRY(5), "no game running: no name"); *(BYTE *)0x59de392a = 1;
+    *(int *)0x59de39a8 = 4; Check(!*TRY(5), "another menu page: no name"); *(int *)0x59de39a8 = 3;
+    Check(!strcmp(TRY(5), "SAVE 6"), "and place 6 still works after that");
+    *(int *)0x59de39a8 = 0; *(BYTE *)0x59de3989 = 0; *(BYTE *)0x59de392a = 0; *(BYTE *)0x5b5d5de4 = 0; memset(box, 0, 0x84bc); PutBack();
+}
+
+/* The list in the corner, drawn by the game's own code: which colours do texts and boxes get? */
+static struct { int id, flags; DWORD color; char text[16]; } g_txt[64]; static int g_txts; static DWORD g_box[16]; static int g_boxes;
+static void __cdecl ListRec(int id, int l, const float *p, const char *t, int f, DWORD c, int fl, const float *s) { (void)l; (void)p; (void)f; (void)s; if (g_txts < 64) { g_txt[g_txts].id = id; g_txt[g_txts].flags = fl; g_txt[g_txts].color = c; lstrcpynA(g_txt[g_txts++].text, t, 16); } }
+static void __cdecl RecBoxes(int id, int l, int n, void *p, void *o, void *s, void *uv, void *us, void *m, DWORD *c) { (void)id; (void)l; (void)p; (void)o; (void)s; (void)uv; (void)us; (void)m; g_boxes = n; memcpy(g_box, c, 4 * n); }
+static int Colored(int place, DWORD c) { int n = 0; for (int i = 0; i < g_txts; i++) if ((g_txt[i].id - 0x868) % 12 == place) { if (g_txt[i].color != c) return 0; n++; } return n; }
+static void TestCorner(HMODULE px)
+{
+    int (*Find)(void) = (void *)GetProcAddress(px, "FindList"); void (*Pick)(int) = (void *)GetProcAddress(px, "TestSetPick");
+    void (*Draw)(int) = (void *)0x5903a7a0; static BYTE pub[0x3000]; *(int *)(pub + 0x28) = 1280; *(int *)(pub + 0x2c) = 720;
+    PutP(0x5906b628, (void *)ListRec); PutP(*(DWORD *)0x5905929c, (void *)RecBoxes); PutP(0x5b5d6474, pub);
+    Stub(0x5905919e); Stub(0x59059198); Stub(0x590592b2); Stub(0x590592a6); Stub(0x59018be0); Stub(0x5902b730);
+    WORD *e = (WORD *)0x5b5645e4; memset(e, 0, 144); *(DWORD *)0x5b561104 |= 0x200000;
+    static const int place[3] = { 0, 1, 11 }, key[3] = { 1, 2, 12 };
+    for (int i = 0; i < 3; i++) { WORD *x = e + 6 * place[i]; x[0] = (WORD)key[i]; x[1] = (WORD)(i == 1 ? 5 : 1); *(DWORD *)(x + 4) = 1; }
+    Draw(1); const int before = g_txts, boxes = g_boxes;
+    Check(Find && Find() == 1, "the corner list of this game version is recognised");
+    g_txts = 0; Pick(0); Draw(1); int ok = 1; for (int i = 0; i < g_boxes; i++) ok &= g_box[i] == ~0u;
+    Check(g_txts == before && g_boxes == boxes && boxes == 4 && Colored(0, ~0u) && Colored(1, ~0u) && Colored(11, ~0u) && ok, "nothing chosen: the list looks as it always did");
+    g_txts = 0; Pick(2); Draw(1); printf("      %d texts, boxes %08lx %08lx %08lx %08lx\n", g_txts, g_box[0], g_box[1], g_box[2], g_box[3]);
+    Check(g_txts == before && Colored(1, 0xff60ff60) >= 4 && Colored(0, 0xff707070) && Colored(11, 0xff707070), "second chosen: green text, the others grey");
+    Check(g_box[0] == 0xff707070 && g_box[1] == ~0u && g_box[2] == 0xff707070 && g_box[3] == ~0u, "second chosen: only the other boxes are darker");
+    g_txts = 0; Pick(12); Draw(1); Check(g_box[0] == 0xff707070 && g_box[1] == 0xff707070 && g_box[2] == ~0u && Colored(11, 0xff60ff60), "place 12 (take all) chosen: third box");
+    g_txts = 0; Pick(0); Draw(1); Check(g_box[0] == ~0u && g_box[1] == ~0u && g_box[2] == ~0u && Colored(0, ~0u), "and back to normal");
+    memset(e, 0, 144); *(DWORD *)0x5b561104 &= ~0x200000u; PutBack();
+}
+
 /* The camera at a car, by the real code of game.dll with the real sums of vital.dll. Only the
  * world is fake: no walls, and a car that is a block of memory. */
 static BYTE g_cam; static float g_car[0x1300 / 4];
@@ -250,7 +313,7 @@ int main(int argc, char **argv)
     int (*FindTalk)(void) = (void *)GetProcAddress(px, "FindTalk"); Check(FindTalk && FindTalk() == 1, "the answer list of this game version is recognised");
     TestScreens(px);
     TestPopupAnswers(px);
-    TestCarLook(px); TestBarReal(px);
+    TestCarLook(px); TestBarReal(px); TestSaveName(px); TestCorner(px);
     const char *(*State)(void) = (void *)GetProcAddress(px, "HudTestState");
     Fn real = (Fn)(void *)GetProcAddress(ve, "HUD_AddObject_Text");
 

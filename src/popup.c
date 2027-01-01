@@ -15,6 +15,7 @@ enum { POP_NONE, POP_TRADE, POP_UPGRADE, POP_AMOUNT };
 #define HUD_COVERS  0x1c000000          /* help window, text input, sleep */
 #define WM_ANSWER   (WM_APP + 0x2b7)
 #define ANSWER_AMOUNT 2                 /* wParam: 0 = decline, 1 = accept, 2 = change the amount by lParam */
+#define ANSWER_NAME   3                 /* give an empty place on the save screen a name */
 
 static struct {
     const volatile LONG *toBuy, *toSell;    /* number of moved stacks */
@@ -127,13 +128,16 @@ void ChangeAmount(int by)
     g_pop.amount[2] = n;
 }
 
+void FillSaveName(HWND w);              /* savename.c */
+
 static LRESULT CALLBACK AnswerHook(int code, WPARAM removed, LPARAM lp)
 {
     MSG *m = (MSG *)lp;
     if (code == HC_ACTION && removed == PM_REMOVE && m->message == WM_ANSWER) {
         const int what = (int)m->wParam, by = (int)m->lParam;
         m->message = WM_NULL;
-        if (what == ANSWER_AMOUNT) ChangeAmount(by);
+        if (what == ANSWER_NAME) FillSaveName(m->hwnd);
+        else if (what == ANSWER_AMOUNT) ChangeAmount(by);
         else Answer(m->hwnd, what);
     }
     return CallNextHookEx(NULL, code, removed, lp);
@@ -150,7 +154,7 @@ static void SendAnswer(int what, int by)
         if (!SetWindowsHookExA(WH_GETMESSAGE, AnswerHook, NULL, thread)) { Log("popup: no hook (%lu)", GetLastError()); return; }
         hooked = thread;
     }
-    if (what != ANSWER_AMOUNT) Log("popup %d: %s", PopupState(), what ? "accept" : "decline");
+    if (what < ANSWER_AMOUNT) Log("popup %d: %s", PopupState(), what ? "accept" : "decline");
     PostMessageA(w, WM_ANSWER, what, by);
 }
 

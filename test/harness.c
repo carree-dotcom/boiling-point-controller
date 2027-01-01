@@ -470,6 +470,67 @@ static void TestWeaponBar(HMODULE px)
     Set(NULL, NULL); Frames(60);
 }
 
+/* The list in the corner: a fake list of the HUD, entries given as the numbers of their F keys. */
+typedef struct { WORD key, amount, item, pad; DWORD used; } Entry;
+static Entry *g_corner; static int (*g_pickIs)(void);
+static void Corner(int a, int b, int c)
+{
+    const int k[3] = { a, b, c }; ZeroMemory(g_corner, 144);
+    for (int i = 0; i < 3; i++) if (k[i]) { Entry *e = g_corner + (k[i] == 12 ? 11 : i * 2); e->key = (WORD)k[i]; e->item = (WORD)(100 + k[i]); e->used = 1; }
+}
+/* hold RB, then so many steps with the D-pad, let go */
+static int Choose(int dir, int steps)
+{
+    const WORD RB = XINPUT_GAMEPAD_RIGHT_SHOULDER, d = dir > 0 ? XINPUT_GAMEPAD_DPAD_RIGHT : XINPUT_GAMEPAD_DPAD_LEFT;
+    BarClear(); Pad(RB, 0, 0, 0, 0, 0, 0); Frames(500);
+    for (int i = 0; i < steps; i++) { Pad(RB | d, 0, 0, 0, 0, 0, 0); Frames(70); Pad(RB, 0, 0, 0, 0, 0, 0); Frames(60); }
+    const int p = g_pickIs(); Pad(0, 0, 0, 0, 0, 0, 0); Frames(300);
+    return p;
+}
+static void TestActions(HMODULE px)
+{
+    void *(*List)(DWORD) = (void *)GetProcAddress(px, "TestList"); void (*Off)(void) = (void *)GetProcAddress(px, "TestListOff");
+    int (*Wheel)(void) = (void *)GetProcAddress(px, "TestWheel"); g_pickIs = (void *)GetProcAddress(px, "TestPick");
+    const WORD RB = XINPUT_GAMEPAD_RIGHT_SHOULDER, R = XINPUT_GAMEPAD_DPAD_RIGHT, L = XINPUT_GAMEPAD_DPAD_LEFT, Y = XINPUT_GAMEPAD_Y;
+    Focus(0x706c6179); Loot(0, 0); Vehicle(0, 0); g_corner = List(0x200000); Corner(1, 2, 0); Frames(100); Wheel();
+
+    BarClear(); Pad(RB, 0, 0, 0, 0, 0, 0); Frames(80); int p = g_pickIs(); Pad(0, 0, 0, 0, 0, 0, 0); Frames(300); int w = Wheel();
+    Check("list there: tap RB = next weapon, nothing chosen", w == 1 && !p && BarKeys(0), "steps=%.0f pick=%.0f", w, p);
+    p = Choose(1, 0); w = Wheel(); Check("hold RB and let go: first entry (F1), no weapon change", p == 1 && !w && BarKeys(VK_F1), "pick=%.0f steps=%.0f", p, w);
+    p = Choose(1, 1); Check("one to the right: second entry (F2), no quick load", p == 3 && BarKeys(VK_F2), "pick=%.0f F8=%.0f", p, g_down[VK_F8]);
+    p = Choose(1, 2); Check("two to the right: around to the first", p == 1 && BarKeys(VK_F1), "pick=%.0f %.0f", p, 0);
+    p = Choose(-1, 1); Check("one to the left: around to the last, no quick save", p == 3 && BarKeys(VK_F2), "pick=%.0f F7=%.0f", p, g_down[VK_F7]);
+    Corner(1, 3, 12); p = Choose(1, 1); Check("loot: a single item (F3)", p == 3 && BarKeys(VK_F3), "pick=%.0f %.0f", p, 0);
+    p = Choose(-1, 1); Check("loot: take all (F12)", p == 12 && BarKeys(VK_F12), "pick=%.0f %.0f", p, 0);
+
+    Corner(1, 2, 0); BarClear(); Pad(RB, 0, 0, 0, 0, 0, 0); Frames(500); Pad(RB, 0, 0, 0, 0, 1, 0); Run(60, 0.15); p = g_pickIs(); double turn = acc[MXN] + acc[MXP];
+    Pad(0, 0, 0, 0, 0, 1, 0); Run(60, 0.3); turn += acc[MXN] + acc[MXP]; Pad(0, 0, 0, 0, 0, 0, 0); Frames(200);
+    Check("right stick chooses, view does not turn", p == 3 && turn == 0 && BarKeys(VK_F2), "pick=%.0f turned=%.4f", p, turn);
+    BarClear(); Pad(RB, 0, 0, 0, 0, 0, 0); Frames(500); Pad(RB | XINPUT_GAMEPAD_B, 0, 0, 0, 0, 0, 0); Frames(80); p = g_pickIs(); Pad(RB, 0, 0, 0, 0, 0, 0); Frames(60); Pad(RB | R, 0, 0, 0, 0, 0, 0); Frames(80); Pad(0, 0, 0, 0, 0, 0, 0); Frames(300);
+    Check("B while choosing: never mind, no crouch, no quick load", !p && BarKeys(0), "pick=%.0f F8=%.0f", p, g_down[VK_F8]);
+    BarClear(); Pad(RB | L, 0, 0, 0, 0, 0, 0); Frames(150); p = g_pickIs(); Pad(0, 0, 0, 0, 0, 0, 0); Frames(300);
+    Check("RB and D-pad left at once: opens, no quick save", p && !g_down[VK_F7], "pick=%.0f F7=%.0f", p, g_down[VK_F7]);
+
+    /* the list changes while choosing */
+    BarClear(); Pad(RB, 0, 0, 0, 0, 0, 0); Frames(500); Corner(0, 0, 0); Frames(80); p = g_pickIs(); Pad(0, 0, 0, 0, 0, 0, 0); Frames(300);
+    Check("list gone while choosing: no key", !p && BarKeys(0), "pick=%.0f %.0f", p, 0);
+    Corner(1, 2, 0); BarClear(); Pad(RB, 0, 0, 0, 0, 0, 0); Frames(500); g_corner[0].item = 999; Frames(80); p = g_pickIs(); Pad(0, 0, 0, 0, 0, 0, 0); Frames(300);
+    Check("another thing under the same key: no key", !p && BarKeys(0), "pick=%.0f %.0f", p, 0);
+    Corner(1, 2, 0); BarClear(); Pad(RB, 0, 0, 0, 0, 0, 0); Frames(500); memmove(g_corner + 4, g_corner, 12); g_corner[0].used = 0; Frames(80); p = g_pickIs(); Pad(0, 0, 0, 0, 0, 0, 0); Frames(300);
+    Check("the entry moves: it stays chosen", p == 5 && BarKeys(VK_F1), "pick=%.0f %.0f", p, 0);
+
+    List(0); Corner(1, 2, 0); Wheel(); BarClear(); Pad(RB, 0, 0, 0, 0, 0, 0); Frames(700); p = g_pickIs(); Pad(0, 0, 0, 0, 0, 0, 0); Frames(300); w = Wheel();
+    Check("list not on the screen: holding RB = next weapon", w == 1 && !p && BarKeys(0), "steps=%.0f pick=%.0f", w, p);
+    List(0x200000); Corner(1, 2, 0); Focus(0x65636172); Frames(100); p = Choose(1, 1); Check("in a car with fraud and graft: same", p == 3 && BarKeys(VK_F2), "pick=%.0f %.0f", p, 0);
+    Focus(0x706c6179); Frames(100); Off();
+
+    /* fraud and graft open in the real game.dll: F2 is not the trunk then */
+    int *open = *(int **)((BYTE *)GetProcAddress(GetModuleHandleA("game.dll"), "?auIsOpened@@YAHXZ") + 1);
+    Vehicle(1386, 2); *open = 1; Frames(80); Press("fraud and graft at a car: holding Y is not F2", 0, Y, 700, VK_RETURN, 0);
+    *open = 0; Frames(80); Press("closed: holding Y = trunk again", 0, Y, 700, VK_F2, 0);
+    Vehicle(0, 0); Focus(0); Frames(60);
+}
+
 static void TestTapHold(void)
 {
     const WORD BK = XINPUT_GAMEPAD_BACK;
@@ -675,6 +736,20 @@ static void TestPopups(HMODULE px)
         const int yes = Got(1), no = Got(0), c = g_msg[1], u = g_msg[2], e = g_down[VK_ESCAPE];
         Check(k[i].n, yes == k[i].yes && no == k[i].no && c == k[i].click && u == c && e == k[i].esc, "yes/no=%.0f click/esc=%.0f", yes * 10 + no, c * 10 + e);
     }
+    /* main menu: after a click the save screen is asked for a name, but not when it answered a question */
+    void (*Talk)(DWORD, int, int) = (void *)GetProcAddress(px, "TestTalk"); void (*Question)(const int *) = (void *)GetProcAddress(px, "TestQuestion");
+    int (*Asked)(void) = (void *)GetProcAddress(px, "TestNameAsked"); static int question;
+    static const struct { int menu, q; WORD b; int want; const char *n; } sn[] = {
+        { 1, 0, XINPUT_GAMEPAD_A, 1, "main menu: a click asks for a save name once" }, { 1, 1, XINPUT_GAMEPAD_A, 0, "main menu: answering a question does not" },
+        { 1, 0, XINPUT_GAMEPAD_B, 0, "main menu: B does not" }, { 0, 0, XINPUT_GAMEPAD_A, 0, "inventory: a click does not" } };
+    Question(&question);
+    for (int i = 0; i < (int)(sizeof sn / sizeof *sn); i++) {
+        Is(0x22, 0, 0, -1, 80, 600); Talk(0x22, 0, sn[i].menu); question = sn[i].q; Centre(); Sleep(320); Pump(); Asked();
+        Pad(sn[i].b, 0, 0, 0, 0, 0, 0); Sleep(80); Pump(); Pad(0, 0, 0, 0, 0, 0, 0); Sleep(60); Pump(); question = 0;
+        for (int t = 0; t < 10; t++) { Sleep(40); Pump(); }
+        const int n = Asked(); Check(sn[i].n, n == sn[i].want, "asked=%.0f (want %.0f)", n, sn[i].want);
+    }
+    Talk(0, 0, 0);
     /* the number in "how many": 1 to 30 */
     volatile LONG *(*Amount)(void) = (void *)GetProcAddress(px, "TestAmount");
     static const struct { WORD b; int from, ms, low, high; const char *n; } m[] = {
@@ -807,7 +882,7 @@ int main(int argc, char **argv)
     Pad(0, 0, 0, 0, 0, 0, 0); Sleep(300);
 
     if (argc > 2 && !strcmp(argv[2], "car")) { TestOldKey(); TestCarLook(px); TestMapMode(px); printf("\n%d failure(s), car view and map only\n", g_fail); Quit(g_fail ? 1 : 0); }
-    if (argc > 2) { TestWeaponBar(px); TestCarLook(px); TestLoot(); TestVehicleMenu(); TestTalkMode(); TestMapMode(px); TestPopups(px); printf("\n%d failure(s), loot, conversation and map tests only\n", g_fail); Quit(g_fail ? 1 : 0); }
+    if (argc > 2) { TestWeaponBar(px); TestCarLook(px); TestLoot(); TestVehicleMenu(); TestActions(px); TestTalkMode(); TestMapMode(px); TestPopups(px); printf("\n%d failure(s), loot, conversation and map tests only\n", g_fail); Quit(g_fail ? 1 : 0); }
 
     Run(60, 0.7);
     printf("      idle detail:"); for (int i = 0; i < NID; i++) printf(" %x=%.3f", ids[i], acc[i]); puts("");
@@ -881,7 +956,7 @@ int main(int argc, char **argv)
     TestTapHold();
     TestWeaponBar(px);
     TestLoot();
-    TestVehicleMenu();
+    TestVehicleMenu(); TestActions(px);
     TestNames();
     TestStale();
     TestOldKey();

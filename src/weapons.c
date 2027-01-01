@@ -71,6 +71,7 @@ static void BarUpdate(BOOL onFoot)
     if (!g_getFastItem || !g_showBar) {
         HMODULE g = GetModuleHandleA("game.dll");
         static BOOL looked;
+        InterlockedExchange(&g_barFound, 0);
         if (!g || looked) return;
         looked = TRUE;
         g_getFastItem = (GetFastItem_t)(void *)GetProcAddress(g, "haxGetFastItem");
@@ -111,14 +112,22 @@ static void BarOpen(void)
     InterlockedExchange(&g_barSlot, g_barStart ? g_barStart : 10);
 }
 
-static void BarMove(float rx, WORD buttons, DWORD now)
+/* One step to the left (-1) or right (1), repeating while held. Also for the list in actions.c. */
+static int BarDir(float rx, WORD buttons, DWORD now)
 {
     const float edge = g_barDir ? 0.3f : 0.5f;
     const int dir = buttons & XINPUT_GAMEPAD_DPAD_LEFT ? -1 : buttons & XINPUT_GAMEPAD_DPAD_RIGHT ? 1 : rx < -edge ? -1 : rx > edge ? 1 : 0;
-    if (!dir) { g_barDir = 0; return; }
-    if (dir == g_barDir && (LONG)(now - g_barNext) < 0) return;
+    if (!dir) { g_barDir = 0; return 0; }
+    if (dir == g_barDir && (LONG)(now - g_barNext) < 0) return 0;
     g_barNext = now + (dir == g_barDir ? 150 : 350);
     g_barDir = dir;
+    return dir;
+}
+
+static void BarMove(float rx, WORD buttons, DWORD now)
+{
+    const int dir = BarDir(rx, buttons, now);
+    if (!dir) return;
     g_barMoved = TRUE;
     int s = g_barSlot;
     do s = (s + dir + 9) % 10 + 1; while (s != 10 && !g_barItem[s]);    /* skip empty slots */
