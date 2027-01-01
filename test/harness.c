@@ -21,6 +21,23 @@ static void (*Connect)(LONG);
 static float (*KeyState)(int, int);
 static void (*Enable)(DWORD), (*Disable)(DWORD);
 static int g_fail, g_down[256], g_up[256];
+
+/* Real key presses, as Windows sees them. However the test ends, they are released: a key left
+ * down here makes the player walk by himself in the next game. */
+static BYTE g_pressed[256];
+static void Key(int vk, int down)
+{
+    INPUT in = { 0 };
+    in.type = INPUT_KEYBOARD; in.ki.wVk = (WORD)vk; in.ki.wScan = (WORD)MapVirtualKeyA(vk, MAPVK_VK_TO_VSC);
+    in.ki.dwFlags = (down ? 0 : KEYEVENTF_KEYUP) | (vk >= VK_PRIOR && vk <= VK_DOWN ? KEYEVENTF_EXTENDEDKEY : 0);
+    g_pressed[vk] = (BYTE)down;
+    SendInput(1, &in, sizeof in); Sleep(20);
+}
+__attribute__((noreturn)) static void Quit(int code)
+{
+    for (int vk = 1; vk < 256; vk++) if (g_pressed[vk]) Key(vk, 0);
+    ExitProcess(code);
+}
 static int g_msg[16];               /* WM_MOUSEMOVE.. counts, index = message - 0x200 */
 static int g_wheel;
 
@@ -104,7 +121,7 @@ static void Run(double fps, double secs)
     }
     /* Without focus every following test would fail and say nothing about the mod. */
     printf("\nSTOPPED: another window keeps the focus. No result, run it again.\n");
-    ExitProcess(3);
+    Quit(3);
 }
 static void Pad(WORD b, int lt, int rt, double lx, double ly, double rx, double ry)
 {
@@ -171,13 +188,28 @@ static void TestVehicle(double kW, double kD)
     Pad(0, 0, 0, 0, 0, 0, 0); Focus(0); Poll(0.016f);
 }
 
-/* A real key press, as Windows sees it. */
-static void Key(int vk, int down)
+/* Gives the focus to another program and takes it back. */
+static void Away(void)
 {
-    INPUT in = { 0 };
-    in.type = INPUT_KEYBOARD; in.ki.wVk = (WORD)vk; in.ki.wScan = (WORD)MapVirtualKeyA(vk, MAPVK_VK_TO_VSC);
-    in.ki.dwFlags = (down ? 0 : KEYEVENTF_KEYUP) | (vk >= VK_PRIOR && vk <= VK_DOWN ? KEYEVENTF_EXTENDEDKEY : 0);
-    SendInput(1, &in, sizeof in); Sleep(20);
+    HWND other = GetWindow(g_wnd, GW_HWNDNEXT);
+    while (other && !IsWindowVisible(other)) other = GetWindow(other, GW_HWNDNEXT);
+    SetForegroundWindow(other ? other : GetDesktopWindow());
+    for (int i = 0; i < 10; i++) { Sleep(20); Pump(); }
+    printf("      focus away: %s\n", GetForegroundWindow() != g_wnd ? "yes" : "NO");
+    for (int i = 0; i < 20 && GetForegroundWindow() != g_wnd; i++) { SetForegroundWindow(g_wnd); SetActiveWindow(g_wnd); Sleep(50); Pump(); }
+}
+
+/* Windows thinks S is down from before the game had the focus: walking or driving backwards. */
+static void TestOldKey(void)
+{
+    Poll(0.016f); Key('S', 1); Pump(); Run(60, 0.3); double ghost = acc[BACK];
+    Check("S pressed during play walks back", ghost > 0, "%.3f%.0f", ghost, 0);
+    Away(); Run(60, 0.3); BYTE ks[256]; GetKeyboardState(ks);
+    Check("S from before the focus does nothing", (GetAsyncKeyState('S') & 0x8000) && !acc[BACK], "down=%.0f back=%.3f", (GetAsyncKeyState('S') & 0x8000) != 0, acc[BACK]);
+    Key('S', 1); Pump(); Run(60, 0.3);          /* what a keyboard sends while a key is held */
+    Check("S that is really held works again", acc[BACK] > 0, "%.3f%.0f", acc[BACK], 0);
+    Key('S', 0); Pump(); Run(60, 0.3);
+    Check("S released stops", !acc[BACK], "%.3f%.0f", acc[BACK], 0);
 }
 
 /* The game missed a key release: walking or spinning by itself. */
@@ -657,7 +689,7 @@ static LONG CALLBACK Crash(EXCEPTION_POINTERS *e)
     printf("CRASH eip=%08lx (vital base %p) addr=%08lx stack:", e->ContextRecord->Eip, (void *)V, (DWORD)e->ExceptionRecord->ExceptionInformation[1]);
     for (int i = 0; i < 24; i++) printf(" %08lx", sp[i]);
     puts("");
-    ExitProcess(9);
+    Quit(9);
 }
 
 int main(int argc, char **argv)
@@ -705,8 +737,8 @@ int main(int argc, char **argv)
     Enable(2);                          /* mouse on, as during gameplay */
     Pad(0, 0, 0, 0, 0, 0, 0); Sleep(300);
 
-    if (argc > 2 && !strcmp(argv[2], "car")) { TestCarLook(px); TestMapMode(px); printf("\n%d failure(s), car view and map only\n", g_fail); ExitProcess(g_fail ? 1 : 0); }
-    if (argc > 2) { TestCarLook(px); TestLoot(); TestVehicleMenu(); TestTalkMode(); TestMapMode(px); TestPopups(px); printf("\n%d failure(s), loot, conversation and map tests only\n", g_fail); ExitProcess(g_fail ? 1 : 0); }
+    if (argc > 2 && !strcmp(argv[2], "car")) { TestOldKey(); TestCarLook(px); TestMapMode(px); printf("\n%d failure(s), car view and map only\n", g_fail); Quit(g_fail ? 1 : 0); }
+    if (argc > 2) { TestCarLook(px); TestLoot(); TestVehicleMenu(); TestTalkMode(); TestMapMode(px); TestPopups(px); printf("\n%d failure(s), loot, conversation and map tests only\n", g_fail); Quit(g_fail ? 1 : 0); }
 
     Run(60, 0.7);
     printf("      idle detail:"); for (int i = 0; i < NID; i++) printf(" %x=%.3f", ids[i], acc[i]); puts("");
@@ -782,6 +814,7 @@ int main(int argc, char **argv)
     TestVehicleMenu();
     TestNames();
     TestStale();
+    TestOldKey();
     TestMenu();
     TestTalkMode();
     TestMapMode(px); TestPopups(px);
@@ -800,5 +833,5 @@ int main(int argc, char **argv)
     Check("losing focus releases Space in Windows", away && !(GetAsyncKeyState(VK_SPACE) & 0x8000), "away=%.0f %.0f", away, 0);
     Pad(0, 0, 0, 0, 0, 0, 0);
     printf("\n%d failure(s)\n", g_fail);
-    ExitProcess(g_fail ? 1 : 0);
+    Quit(g_fail ? 1 : 0);
 }

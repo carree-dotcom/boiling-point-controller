@@ -920,6 +920,7 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
     g_pad.wheel += wheel;
     LeaveCriticalSection(&g_lock);
 }
+static volatile LONG g_newFocus;
 static DWORD WINAPI PadThread(LPVOID unused)
 {
     (void)unused;
@@ -930,6 +931,7 @@ static DWORD WINAPI PadThread(LPVOID unused)
     for (;; Sleep(4)) {
         DWORD now = GetTickCount();
         XINPUT_STATE st;
+        if (!GameHasFocus()) InterlockedExchange(&g_newFocus, 1);
         if ((LONG)(now - nextIni) >= 0) {
             nextIni = now + 1000;
             if (IniChanged()) { LoadConfig(); Log("config loaded"); }
@@ -968,6 +970,24 @@ static DWORD WINAPI PadThread(LPVOID unused)
  * thread just before the engine reads the keyboard. The delay leaves quick taps
  * alone. Mouse buttons (below 7) are FreeStuck's job. */
 #define STALE_MS 250
+
+/* Windows itself can also believe that a key is down: a program or keyboard that pressed it
+ * and never let go. The game copies that when it gets the focus and the player walks by
+ * himself. So keys that were down before the game had the focus are dropped once. A key that
+ * is really held repeats, and that puts it back at once. */
+static volatile LONG g_newFocus = 1;
+static void DropOldKeys(BYTE *ks)
+{
+    BOOL changed = FALSE;
+    for (int vk = 7; vk < 256; vk++) {
+        if (!(ks[vk] & 0x80) || g_keyDown[vk]) continue;
+        ks[vk] &= 0x7f;
+        changed = TRUE;
+        Log("key %d was already down before the game had the focus, dropped", vk);
+    }
+    if (changed) SetKeyboardState(ks);
+}
+
 static void FreeStaleKeys(void)
 {
     static DWORD since[256];
@@ -977,6 +997,7 @@ static void FreeStaleKeys(void)
         ZeroMemory(since, sizeof since);
         return;
     }
+    if (InterlockedExchange(&g_newFocus, 0)) DropOldKeys(ks);
     DWORD now = GetTickCount() | 1;     /* 0 means "not stale" */
     for (int vk = 7; vk < 256; vk++) {
         if (!(ks[vk] & 0x80) || (GetAsyncKeyState(vk) & 0x8000)) { since[vk] = 0; continue; }
@@ -1292,7 +1313,7 @@ static void StartOnce(void)
     DeleteFileA(g_logPath);
     IniChanged();
     LoadConfig();
-    Log("Boiling Point controller mod 1.7 test 4");
+    Log("Boiling Point controller mod 1.7 test 5");
     HudInstall(HudScale(), 1);
     Log("%s", g_hudState);
 #ifdef BPC_TEST
