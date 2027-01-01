@@ -452,6 +452,17 @@ static void TestWeaponBar(HMODULE px)
     g_bar[11] = 0; BarClear(); Pad(LB, 0, 0, 0, 0, 0, 0); Frames(500); Pad(LB | R, 0, 0, 0, 0, 0, 0); Frames(80); Pad(0, 0, 0, 0, 0, 0, 0); Frames(300);
     Check("empty hands: right gives the first slot", BarKeys('1'), "1=%.0f %.0f", g_down['1'], 0); g_bar[11] = 12;
 
+    /* taps: the bar shows the new weapon, but only if the weapon changes */
+    for (int i = 0; i < 2; i++) {
+        WORD k = i ? LB : XINPUT_GAMEPAD_RIGHT_SHOULDER; g_bar[11] = 12; Frames(1200); BarClear(); Wheel();
+        Pad(k, 0, 0, 0, 0, 0, 0); Frames(80); Pad(0, 0, 0, 0, 0, 0, 0); Frames(150); int early = g_barShows; steps = Wheel();
+        g_bar[11] = i ? 11 : 14; Frames(200);
+        Check(i ? "tap LB: bar shows the previous weapon" : "tap RB: bar shows the next weapon", !early && steps == (i ? -1 : 1) && g_barShows == 1 && g_barShown == (i ? 1 : 4) && BarKeys(0), "slot=%.0f shows=%.0f", g_barShown, g_barShows);
+    }
+    g_bar[11] = 12; Frames(1200); BarClear(); Pad(XINPUT_GAMEPAD_RIGHT_SHOULDER, 0, 0, 0, 0, 0, 0); Frames(80); Pad(0, 0, 0, 0, 0, 0, 0); Frames(1200);
+    Check("tap RB without a change (zoom): no bar", !g_barShows, "shows=%.0f %.0f", g_barShows, 0);
+    g_bar[11] = 14; Frames(200); Check("weapon changed by something else later: no bar", !g_barShows, "shows=%.0f %.0f", g_barShows, 0); g_bar[11] = 12;
+
     /* a menu opens, or the player gets into a car, while the bar is open */
     BarClear(); Pad(LB, 0, 0, 0, 0, 0, 0); Frames(500); Pad(LB | R, 0, 0, 0, 0, 0, 0); Frames(80); Focus(0x65636172); Frames(100);
     a = Slot(); Pad(0, 0, 0, 0, 0, 0, 0); Frames(300); Check("into a car with the bar open: bar gone, no key", !a && BarKeys(0), "slot=%.0f %.0f", a, 0);

@@ -67,8 +67,9 @@ changes the amount by 1 and down / up by 10; hold it to repeat. `PopupButtons=0`
 `WEAPONBAR` (hold LB) shows the game's quick select bar for as long as you hold it. Move with the right stick or D-pad
 left / right, let go to take what is highlighted. Empty slots are skipped, the last one puts the weapon away, and letting
 go without moving changes nothing. Pressing D-pad left / right right after LB opens the bar without waiting. The mod
-presses the number key of the slot, so an item such as a medkit should be used at once, as with the keyboard.
-A tap on LB is still the previous weapon; LB and RB step through the same slots. Code: `src/weapons.c`.
+presses the number key of the slot, so an item such as a medkit is used at once, as with the keyboard.
+A tap on LB is still the previous weapon; LB and RB step through the same slots, and the bar shows up for two seconds
+when that changes the weapon. Code: `src/weapons.c`.
 
 `TAKEALL` (hold Y) works while the game shows the contents of a container or body in the bottom right corner. It
 presses F12, the game's own key for taking everything. Without that list Y is a normal button, also when you hold it,

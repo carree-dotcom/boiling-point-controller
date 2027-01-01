@@ -21,6 +21,48 @@ static volatile LONG g_barItem[BAR_HAND + 1];
 static volatile LONG g_barSlot;         /* highlighted slot, 0 = the bar is not open */
 static volatile LONG g_keySlot[10] = { '1', '2', '3', '4', '5', '6', '7', '8', '9', '0' };
 
+/* Game thread. The item in the hand, and its slot: 0 = not on the bar, 10 = weapon away. */
+static int BarHand(int *slot)
+{
+    int hand = 0, item = 0, n = 0;
+    g_getFastItem(BAR_HAND, &hand, &n);
+    if (n <= 0) hand = 0;
+    *slot = hand ? 0 : 10;
+    for (int i = 1; i <= 10 && !*slot; i++) {
+        item = n = 0;
+        g_getFastItem(i, &item, &n);
+        if (n > 0 && item == hand) *slot = i;
+    }
+    return hand;
+}
+
+/* Previous / next weapon: the game does not show the bar for that, so the mod does, once the
+ * weapon has changed. Not before: while aiming the same step can change the zoom instead. */
+static DWORD g_stepTime;
+static int g_stepHand;
+static BOOL g_stepOn;
+
+/* Game thread, just before the engine gets the step. */
+static void BarStep(void)
+{
+    int slot;
+    if (!g_barFound) return;
+    if (!g_stepOn) g_stepHand = BarHand(&slot);
+    g_stepOn = TRUE;
+    g_stepTime = GetTickCount();
+}
+
+static void BarStepUpdate(void)
+{
+    int slot, hand;
+    if (!g_stepOn) return;
+    if (!g_barFound || g_barSlot || GetTickCount() - g_stepTime > 1000) { g_stepOn = FALSE; return; }
+    hand = BarHand(&slot);
+    if (hand == g_stepHand) return;
+    g_stepHand = hand;
+    if (slot) g_showBar((BYTE)(slot % 10));
+}
+
 /* Game thread, every frame on foot. */
 static void BarUpdate(BOOL onFoot)
 {
@@ -36,6 +78,7 @@ static void BarUpdate(BOOL onFoot)
         Log(g_getFastItem && g_showBar ? "quick select bar found" : "quick select bar not found, WEAPONBAR does nothing");
     }
     InterlockedExchange(&g_barFound, onFoot && g_getFastItem && g_showBar);
+    BarStepUpdate();
     if (!g_barFound || !g_barRead) { shown = 0; InterlockedExchange(&g_barFresh, 0); return; }
     for (int i = 1; i <= BAR_HAND; i++) {
         int item = 0, amount = 0;

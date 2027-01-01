@@ -1149,6 +1149,7 @@ static HRESULT WINAPI M_GetState(IDirectInputDeviceA *t, DWORD cb, LPVOID out)
     M(t)->fx -= ix; M(t)->fy -= iy;
     ms->lX += ix;
     ms->lY += iy;
+    if (wheel) BarStep();
     ms->lZ += wheel * WHEEL_DELTA;
 #ifdef BPC_TEST
     extern volatile LONG g_testWheel;
@@ -1345,7 +1346,7 @@ static void StartOnce(void)
     DeleteFileA(g_logPath);
     IniChanged();
     LoadConfig();
-    Log("Boiling Point controller mod 1.8 test 1");
+    Log("Boiling Point controller mod 1.8 test 2");
     HudInstall(HudScale(), 1);
     Log("%s", g_hudState);
 #ifdef BPC_TEST
