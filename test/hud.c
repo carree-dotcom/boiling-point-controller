@@ -223,9 +223,11 @@ static void TestSaveName(HMODULE px)
 }
 
 /* The list in the corner, drawn by the game's own code: which colours do texts and boxes get? */
-static struct { int id, flags; DWORD color; char text[16]; } g_txt[64]; static int g_txts; static DWORD g_box[16]; static int g_boxes;
+static struct { int id, flags; DWORD color; char text[16]; } g_txt[64]; static int g_txts; static DWORD g_box[64]; static int g_boxes; static float g_quad[64][8];
 static void __cdecl ListRec(int id, int l, const float *p, const char *t, int f, DWORD c, int fl, const float *s) { (void)l; (void)p; (void)f; (void)s; if (g_txts < 64) { g_txt[g_txts].id = id; g_txt[g_txts].flags = fl; g_txt[g_txts].color = c; lstrcpynA(g_txt[g_txts++].text, t, 16); } }
-static void __cdecl RecBoxes(int id, int l, int n, void *p, void *o, void *s, void *uv, void *us, void *m, DWORD *c) { (void)id; (void)l; (void)p; (void)o; (void)s; (void)uv; (void)us; (void)m; g_boxes = n; memcpy(g_box, c, 4 * n); }
+static void __cdecl RecBoxes(int id, int l, int n, void *p, void *o, void *s, void *uv, void *us, void *m, DWORD *c) { (void)id; (void)l; (void)m; g_boxes = n; memcpy(g_box, c, 4 * n);
+    for (int i = 0; i < n; i++) for (int k = 0; k < 2; k++) { g_quad[i][k] = ((float *)p)[i*2+k] + ((float *)o)[i*2+k]; g_quad[i][2+k] = ((float *)s)[i*2+k]; g_quad[i][4+k] = 512 * ((float *)uv)[i*2+k]; g_quad[i][6+k] = 512 * ((float *)us)[i*2+k]; } }
+static int Text(const char *t) { int n = 0; for (int i = 0; i < g_txts; i++) n += !strcmp(g_txt[i].text, t); return n; }
 static int Colored(int place, DWORD c) { int n = 0; for (int i = 0; i < g_txts; i++) if ((g_txt[i].id - 0x868) % 12 == place) { if (g_txt[i].color != c) return 0; n++; } return n; }
 static void TestCorner(HMODULE px)
 {
@@ -236,7 +238,8 @@ static void TestCorner(HMODULE px)
     WORD *e = (WORD *)0x5b5645e4; memset(e, 0, 144); *(DWORD *)0x5b561104 |= 0x200000;
     static const int place[3] = { 0, 1, 11 }, key[3] = { 1, 2, 12 };
     for (int i = 0; i < 3; i++) { WORD *x = e + 6 * place[i]; x[0] = (WORD)key[i]; x[1] = (WORD)(i == 1 ? 5 : 1); *(DWORD *)(x + 4) = 1; }
-    Draw(1); const int before = g_txts, boxes = g_boxes;
+    void (*Prompts)(int) = (void *)GetProcAddress(px, "TestPrompts"); Prompts(0);
+    Draw(1); const int before = g_txts, boxes = g_boxes, fs = Text("F"); static float plain[64][8]; memcpy(plain, g_quad, sizeof plain);
     Check(Find && Find() == 1, "the corner list of this game version is recognised");
     g_txts = 0; Pick(0); Draw(1); int ok = 1; for (int i = 0; i < g_boxes; i++) ok &= g_box[i] == ~0u;
     Check(g_txts == before && g_boxes == boxes && boxes == 4 && Colored(0, ~0u) && Colored(1, ~0u) && Colored(11, ~0u) && ok, "nothing chosen: the list looks as it always did");
@@ -245,6 +248,17 @@ static void TestCorner(HMODULE px)
     Check(g_box[0] == 0xff707070 && g_box[1] == ~0u && g_box[2] == 0xff707070 && g_box[3] == ~0u, "second chosen: only the other boxes are darker");
     g_txts = 0; Pick(12); Draw(1); Check(g_box[0] == 0xff707070 && g_box[1] == 0xff707070 && g_box[2] == ~0u && Colored(11, 0xff60ff60), "place 12 (take all) chosen: third box");
     g_txts = 0; Pick(0); Draw(1); Check(g_box[0] == ~0u && g_box[1] == ~0u && g_box[2] == ~0u && Colored(0, ~0u), "and back to normal");
+    Check(fs == 3 && Text("F") == 3 && !memcmp(plain, g_quad, sizeof plain), "ButtonPrompts=0: F1, F2 and F12 as the game draws them");
+
+    Prompts(1); g_txts = 0; Pick(0); Draw(1); int at = -1; for (int i = 0; i < g_txts; i++) if (!strcmp(g_txt[i].text, "Hold RB")) at = i;
+    Check(Text("Hold RB") == 1 && !Text("F") && !Text("2") && at >= 0 && g_txt[at].color == ~0u && g_txt[at].flags == 0x22, "Hold RB once, no F and no numbers"); Check(Text("5") == 1, "the amount is still there");
+    Check(g_boxes == 13 && !memcmp(g_quad[12], plain[3], 32), "three boxes in four pieces, the end of the frame as it was");
+    ok = 1; for (int i = 0; i < 3; i++) { float area = 0; for (int j = 0; j < 4; j++) { float *q = g_quad[i*4+j], *w = plain[i]; area += q[2] * q[3]; ok &= q[0] >= w[0] && q[1] >= w[1] && q[0] + q[2] <= w[0] + w[2] + 0.01f && q[1] + q[3] <= w[1] + w[3] + 0.01f && Near(q[2], q[6]) && Near(q[3], q[7]);
+        ok &= q[5] < 499 || (q[4] + q[6] - w[4] <= 34.1f) || q[4] - w[4] >= 52; } ok &= Near(area, plain[i][2] * plain[i][3]); }
+    Check(ok, "the pieces cover each box exactly, and the tab with the number is not among them");
+    g_txts = 0; Pick(2); Draw(1); ok = 1; for (int j = 0; j < 4; j++) ok &= g_box[j] == 0xff707070 && g_box[4+j] == ~0u && g_box[8+j] == 0xff707070;
+    Check(ok && g_box[12] == ~0u && Colored(1, 0xff60ff60) >= 2 && Text("Hold RB") == 1, "second chosen: all its pieces stay bright"); Pick(0);
+    if (getenv("QUADS")) for (int i = 0; i < g_boxes; i++) { float *q = g_quad[i]; printf("Q %g %g %g %g %g %g %g %g %08lx\n", q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], g_box[i]); }
     memset(e, 0, 144); *(DWORD *)0x5b561104 &= ~0x200000u; PutBack();
 }
 

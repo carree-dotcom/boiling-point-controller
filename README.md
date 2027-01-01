@@ -84,7 +84,8 @@ container or body, and fraud and graft with someone who does not trust you. Whil
 text and the others are darker. Move with the right stick or D-pad left / right, let go to do it. **Letting go without
 moving does the first entry.** B closes it without doing anything. If the chosen entry disappears before you let go,
 nothing happens. A tap on RB is still the next weapon, and without a list RB is a normal button. The mod presses the
-function key (F1 to F12) of the entry. Code: `src/actions.c`.
+function key (F1 to F12) of the entry. With `ButtonPrompts=1` the list shows "Hold RB" once instead of F1, F2 and so on;
+the keys themselves still work. Code: `src/actions.c`.
 
 `TAKEALL` (hold Y) is a shortcut that works while the game shows the contents of a container or body in the bottom right corner. It
 presses F12, the game's own key for taking everything. Without that list Y is a normal button, also when you hold it,
