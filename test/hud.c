@@ -178,21 +178,12 @@ static void TestCarLook(HMODULE px)
     *(float *)GetProcAddress(v, "?dFrameTime@@3MA") = 0.016f;
     float *car = g_car; BYTE *c = (BYTE *)car; *(short *)(c + 0x14) = 7;
     void (__attribute__((thiscall)) *view)(void *, float *, float *) = (void *)(g + 0x2bfe0);
-    void (__cdecl *mat)(float *, float, float, float) = (void *)GetProcAddress(v, "?MatrixForCamera@@YAXQAY03MMMM@Z");
-    float p[3], a[3], b[3], q[3], m[16], w[16];
+    float p[3], a[3], b[3], q[3];
 #define CAR(P, Y, R) (car[8] = 1000, car[9] = 50, car[10] = 2000, car[11] = P, car[12] = Y, car[13] = R)
     g_cam = 0; CAR(0.2f, 0.7f, 0.1f); view(car, p, a);
     Check(Near(a[0], -0.2f) && Near(a[1], -0.7f) && Near(a[2], -0.1f), "car, inside: the game's own view");
     Check(Fix() == 1, "the car camera of this game version is recognised");
-    Look(0, 0); view(car, q, b); Check(!memcmp(a, b, 12) && !memcmp(p, q, 12), "car, inside: straight ahead is exactly as before");
-    CAR(0, 0.7f, 0); Look(0.5f, 0); view(car, q, b); Check(fabsf(b[1] + 1.2f) < 1e-4f && fabsf(b[0]) < 1e-4f && fabsf(b[2]) < 1e-4f, "car, inside: right looks right");
-    Look(0, 0.3f); view(car, q, b); Check(fabsf(b[0] - 0.3f) < 1e-4f && fabsf(b[1] + 0.7f) < 1e-4f, "car, inside: up looks up");
-    /* on a slope: compare with the game's own matrices */
-    CAR(0.3f, 2.9f, -0.2f); Look(1.4f, 0.25f); view(car, q, b); mat(m, 0.3f, 2.9f, -0.2f); mat(w, -b[0], -b[1], -b[2]);
-    float l[16]; mat(l, -0.25f, 1.4f, 0); int ok = 1;
-    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) ok &= fabsf(w[i*4+j] - (m[i*4] * l[j] + m[i*4+1] * l[4+j] + m[i*4+2] * l[8+j])) < 1e-3f;
-    Check(ok, "car, inside: looking sideways on a slope matches the game's own sums");
-    *(short *)(c + 0x14) = 8; view(car, q, b); Check(fabsf(b[1] + 2.9f) < 1e-4f, "somebody else's car is left alone"); *(short *)(c + 0x14) = 7;
+    Look(0.5f, 0.3f); view(car, q, b); Check(!memcmp(a, b, 12) && !memcmp(p, q, 12), "car, inside: the view is never turned");
 
     /* chase: driving forward, the camera has come to rest behind the car */
     g_cam = 1; CAR(0, 0.7f, 0); car[0xc88 / 4] = 5; *(int *)(c + 0xc6c) = 1; car[0x1170 / 4] = 600; car[0xfc8 / 4] = 700; car[0x1174 / 4] = 1.5f; car[0x110c / 4] = 100;

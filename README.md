@@ -45,9 +45,9 @@ The mod follows what the game is doing and switches by itself:
 | Map | the map screen is open | right stick moves the map (`MapSpeed`), left stick or D-pad moves the cursor, other buttons as in menus. With the mouse the map still scrolls at the edge |
 | Conversation | the answers are on screen, or somebody speaks and you cannot walk away | left stick / D-pad choose an answer, A confirms it or skips the speech, B leaves if the game allows it. The highlighted answer shows the button instead of F1, F2 |
 
-In a car the game steers with the mouse. The mod keeps the right stick away from that: it looks around, in the inside view
-and in the chase view, and turns back to straight ahead a second after you let go (`CarLookSpeed`, `CarLookReturn`). A real
-mouse still steers. Boats, tanks and aircraft use the mouse to aim or fly, so the right stick still does that there. Code: `src/carlook.c`.
+In a car the game steers with the mouse. The mod keeps the right stick away from that: in the 3rd person camera it looks
+around, and the view turns back to straight ahead a second after you let go (`CarLookSpeed`, `CarLookReturn`). In 1st person it
+does nothing, because the game has no car interior to look at; LB looks backwards there. A real mouse still steers. Boats, tanks and aircraft use the mouse to aim or fly, so the right stick still does that there. Code: `src/carlook.c`.
 
 In a popup with a check mark and a cross (trading, containers, upgrading, "how many"), tapping A accepts and B declines,
 wherever the cursor is. Holding A still drags and X still moves things, so you can add more before you accept. With the

@@ -625,7 +625,10 @@ static void TestCarLook(HMODULE px)
     Pad(0, 0, 0, 1, 0, 1, 0); Run(60, 0.3); Check("car: steer and look at the same time", acc[SR] > 0.3 && !MOUSE, "steer=%.3f mouse=%.3f", acc[SR], MOUSE);
     Pad(0, 0, 0, 0, 0, 0, 0); At(1, 0.2f); Run(60, 0.6); double kept = Look(0); Run(60, 2.2);
     Check("car: view waits, then returns to straight ahead", Near(kept, 1, 0.01) && !Look(0) && !Look(1), "after 0.6 s=%.2f, later=%.2f", kept, Look(0));
-    Cam(1, 0); At(9, 9); Poll(0.016f); Check("car, inside: view is limited", Near(Look(0), 2.4, 0.01) && Near(Look(1), 0.6, 0.01), "side=%.2f up=%.2f", Look(0), Look(1));
+    At(0, 9); Poll(0.016f); double top = Look(1); At(0, -9); Poll(0.016f); Check("car: up and down are limited", Near(top, 0.35, 0.02) && Near(Look(1), -1.1, 0.05), "up=%.2f down=%.2f", top, Look(1));
+    At(1, 0.2f); Cam(1, 0); Pad(0, 0, 0, 1, 0, 1, 1); Run(60, 0.3);
+    Check("car, 1st person: right stick does nothing", !MOUSE && !Look(0) && !Look(1), "mouse=%.3f view=%.2f", MOUSE, Look(0));
+    Check("car, 1st person: left stick still steers", acc[SR] > 0.3, "steer=%.3f%.0f", acc[SR], 0);
     Cam(1, 2); Pad(0, 0, 0, 0, 0, 1, 0); Run(60, 0.3); Check("car, alternative camera: the game looks around itself", MOUSE > 0 && !Look(0), "mouse=%.3f view=%.2f", MOUSE, Look(0)); Cam(1, 0);
     Focus(0x65746e6b); Run(60, 0.3); Check("tank: right stick still aims", MOUSE > 0 && !Look(0), "mouse=%.3f view=%.2f", MOUSE, Look(0));
     Focus(0x65636172); At(1, 0); Focus(0x706c6179); Run(60, 0.3); Check("on foot after a car: looking is normal again", MOUSE > 0 && !Look(0), "mouse=%.3f view=%.2f", MOUSE, Look(0));
