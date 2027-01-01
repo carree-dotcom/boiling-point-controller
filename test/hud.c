@@ -152,6 +152,39 @@ static void TestPopupAnswers(HMODULE px)
     *flags = 0; *buy = 0; *up = 0; at[0] = at[1] = 0; *ext = ext0; *scr = scr0;
 }
 
+/* The quick select bar: the real functions of game.dll, with a made up inventory. Runs after
+ * TestCarLook, which loads game.dll and fills in its imports. */
+static int __cdecl FakeFocus(int s);
+static int g_msg[3];
+static int __cdecl FakeOwn(int who, int sid) { (void)who; return sid == 77 ? 3 : sid == 88; }
+static int __cdecl FakeParam(int a, int b) { return a == 1 && b == 7 ? 99 : 0; }
+static int __cdecl FakeSend(int ch, int id, int a, int b) { (void)b; g_msg[0] = ch; g_msg[1] = id; g_msg[2] = a; return 0; }
+static void TestBarReal(HMODULE px)
+{
+    int (*Item)(int) = (void *)GetProcAddress(px, "TestBarItem");
+    static BYTE player[0x1b000]; static BYTE *ents[16]; DWORD *slot = (DWORD *)0x6211f720;
+    *(DWORD *)(player + 8) = 0x706c6179; ents[7] = player;      /* FakeFocus says 7 */
+    *(void **)0x620e92fc = (void *)FakeFocus; *(void **)0x620e9aa4 = ents; *(void **)0x620e9320 = (void *)FakeOwn;
+    *(void **)0x620e9680 = (void *)FakeParam; *(void **)0x620e9234 = (void *)FakeSend;
+    slot[1] = 77; slot[2] = 66; slot[3] = 88; slot[11] = 88;
+    Check(Item(1) == 77 && Item(3) == 88, "quick select: filled slots are read");
+    Check(Item(2) == 0 && Item(4) == 0, "sold item and empty slot count as empty");
+    Check(Item(10) == 99 && Item(11) == 88, "last slot and the item in the hand");
+    void (*Show)(BYTE) = (void *)GetProcAddress((HMODULE)0x62000000, "?msgWeaponKeyPressed@@YAXE@Z");
+    Check(Show != NULL, "function that shows the bar is there"); if (!Show) return;
+    Show(3); Check(g_msg[0] == 3 && g_msg[1] == 0x8001 && g_msg[2] == 3, "it sends slot 3 to the HUD");
+
+    /* the HUD's own code for that message, from the highlight up to where it shows the bar */
+    DWORD *hud = (DWORD *)0x5b5611a8, keep = hud[3]; BYTE *at = X + 0x55cc0, was[1]; DWORD old;
+    VirtualProtect(at, 1, PAGE_EXECUTE_READWRITE, &old); was[0] = *at;
+    static BYTE code[32] = { 0x60, 0xb8, 3, 0, 0, 0, 0x31, 0xdb, 0xbf, 0, 0, 0, 0, 0xff, 0xd7, 0x61, 0xc3 };
+    *(void **)(code + 9) = X + 0x55c9d; VirtualProtect(code, 32, PAGE_EXECUTE_READWRITE, &old); *at = 0xc3;
+    hud[3] = 1; ((void (*)(void))(void *)code)(); int lit = *(BYTE *)0x5b561110;
+    hud[3] = 0; ((void (*)(void))(void *)code)(); int dark = *(BYTE *)0x5b561110;
+    *at = was[0]; hud[3] = keep; *(BYTE *)0x5b561110 = 0;
+    Check(lit == 3 && dark == 0, "the HUD highlights slot 3 if it is filled");
+}
+
 /* The camera at a car, by the real code of game.dll with the real sums of vital.dll. Only the
  * world is fake: no walls, and a car that is a block of memory. */
 static BYTE g_cam; static float g_car[0x1300 / 4];
@@ -217,7 +250,7 @@ int main(int argc, char **argv)
     int (*FindTalk)(void) = (void *)GetProcAddress(px, "FindTalk"); Check(FindTalk && FindTalk() == 1, "the answer list of this game version is recognised");
     TestScreens(px);
     TestPopupAnswers(px);
-    TestCarLook(px);
+    TestCarLook(px); TestBarReal(px);
     const char *(*State)(void) = (void *)GetProcAddress(px, "HudTestState");
     Fn real = (Fn)(void *)GetProcAddress(ve, "HUD_AddObject_Text");
 

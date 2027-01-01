@@ -401,6 +401,64 @@ static void TestLoot(void)
     Focus(0); Frames(60);
 }
 
+/* A bar with a knife (1), pistol (2), rifle (4) and a medkit (7); 3, 5, 6, 8, 9 are empty. */
+static int g_bar[12] = { 0, 11, 12, 0, 14, 0, 0, 17, 0, 0, 99, 12 }, g_barShown = -1, g_barShows;
+static void __cdecl BarGet(int i, int *item, int *n) { *item = g_bar[i]; *n = g_bar[i] ? 1 : 0; }
+static void __cdecl BarShow(BYTE s) { g_barShown = s; g_barShows++; }
+static void BarClear(void) { ZeroMemory(g_down, sizeof g_down); ZeroMemory(g_up, sizeof g_up); g_wheel = 0; g_barShows = 0; g_barShown = -1; }
+static int BarKeys(int vk) { int d = 0; for (int i = 1; i < 256; i++) d += g_down[i]; return vk ? d == 1 && g_down[vk] == 1 && g_up[vk] == 1 : d == 0; }
+static void TestWeaponBar(HMODULE px)
+{
+    void (*Set)(void *, void *) = (void *)GetProcAddress(px, "TestBar"); int (*Slot)(void) = (void *)GetProcAddress(px, "TestBarSlot");
+    const WORD LB = XINPUT_GAMEPAD_LEFT_SHOULDER, L = XINPUT_GAMEPAD_DPAD_LEFT, R = XINPUT_GAMEPAD_DPAD_RIGHT;
+    Set((void *)BarGet, (void *)BarShow); Focus(0x706c6179); Pad(0, 0, 0, 0, 0, 0, 0); Frames(300);
+
+    int (*Wheel)(void) = (void *)GetProcAddress(px, "TestWheel"); Wheel();
+    BarClear(); Pad(LB, 0, 0, 0, 0, 0, 0); Frames(80); Pad(0, 0, 0, 0, 0, 0, 0); Frames(300); int steps = Wheel();
+    Check("tap LB: previous weapon, one step", steps == -1, "steps=%.0f (want %.0f)", steps, -1);
+    Check("tap LB: no bar, no number key", BarKeys(0) && !g_barShows && !Slot(), "shown=%.0f slot=%.0f", g_barShows, Slot());
+
+    BarClear(); Pad(LB, 0, 0, 0, 0, 0, 0); Frames(1500);
+    Check("hold LB: bar stays, on the weapon in the hand", g_barShown == 2 && g_barShows >= 2 && g_barShows < 6, "slot=%.0f shows=%.0f", g_barShown, g_barShows);
+    Pad(0, 0, 0, 0, 0, 0, 0); Frames(300); steps = Wheel(); Check("let go without choosing: nothing", BarKeys(0) && !Slot() && !steps, "slot=%.0f steps=%.0f", Slot(), steps);
+
+    /* D-pad: one press one step, empty slots skipped, no quick load, key only at the end */
+    BarClear(); Pad(LB, 0, 0, 0, 0, 0, 0); Frames(500); Pad(LB | R, 0, 0, 0, 0, 0, 0); Frames(80); int a = Slot();
+    Pad(LB, 0, 0, 0, 0, 0, 0); Frames(60); Pad(LB | R, 0, 0, 0, 0, 0, 0); Frames(80); Pad(LB, 0, 0, 0, 0, 0, 0); Frames(60); int b = Slot(), quiet = BarKeys(0);
+    Check("D-pad right skips empty slots, no quick load", a == 4 && b == 7 && quiet, "%.0f then %.0f", a, b);
+    Pad(0, 0, 0, 0, 0, 0, 0); Frames(300); Check("let go: key of that slot, once", BarKeys('7'), "7=%.0f F8=%.0f", g_down['7'], g_down[VK_F8]);
+
+    BarClear(); Pad(LB, 0, 0, 0, 0, 0, 0); Frames(500); Pad(LB | L, 0, 0, 0, 0, 0, 0); Frames(80); a = Slot();
+    Pad(LB, 0, 0, 0, 0, 0, 0); Frames(60); Pad(LB | L, 0, 0, 0, 0, 0, 0); Frames(80); b = Slot();
+    Check("D-pad left, and around to putting the weapon away", a == 1 && b == 10 && g_barShown == 0, "%.0f then %.0f", a, b);
+    Pad(L, 0, 0, 0, 0, 0, 0); Frames(300); Pad(0, 0, 0, 0, 0, 0, 0); Frames(200);
+    Check("LB released first: key 0 and no quick save", BarKeys('0'), "0=%.0f F7=%.0f", g_down['0'], g_down[VK_F7]);
+
+    BarClear(); Pad(LB | L, 0, 0, 0, 0, 0, 0); Frames(150); a = Slot(); Pad(0, 0, 0, 0, 0, 0, 0); Frames(300);
+    Check("LB and D-pad left at once: bar, no quick save", a == 1 && BarKeys('1'), "slot=%.0f F7=%.0f", a, g_down[VK_F7]);
+
+    /* stick: steps with a pause, and the view does not turn */
+    BarClear(); Pad(LB, 0, 0, 0, 0, 0, 0); Frames(500); Pad(LB, 0, 0, 0, 0, 1, 0); Run(60, 0.15); a = Slot(); double turn = acc[MXN] + acc[MXP];
+    Pad(0, 0, 0, 0, 0, 1, 0); Run(60, 0.3); turn += acc[MXN] + acc[MXP];
+    Check("right stick: one step, view does not turn", a == 4 && turn == 0 && BarKeys('4'), "slot=%.0f turned=%.4f", a, turn);
+    Pad(0, 0, 0, 0, 0, 0, 0); Frames(60); Pad(0, 0, 0, 0, 0, 1, 0); Run(60, 0.3);
+    Check("afterwards the stick turns the view again", acc[MXN] + acc[MXP] > 0, "%.4f %.0f", acc[MXN] + acc[MXP], 0); Pad(0, 0, 0, 0, 0, 0, 0); Frames(60);
+    BarClear(); Pad(LB, 0, 0, 0, 0, 0, 0); Frames(500); Pad(LB, 0, 0, 0, 0, 1, 0); Frames(700); a = Slot(); Pad(LB, 0, 0, 0, 0, 0, 0); Frames(60); b = g_barShown;
+    Check("stick held: keeps stepping", a != 2 && a != 4, "slot=%.0f shown=%.0f", a, b); Pad(0, 0, 0, 0, 0, 0, 0); Frames(300);
+
+    /* the weapon in the hand is not on the bar; and nothing in the hand */
+    g_bar[11] = 55; BarClear(); Pad(LB, 0, 0, 0, 0, 0, 0); Frames(600); Pad(0, 0, 0, 0, 0, 0, 0); Frames(300);
+    Check("weapon not on the bar is kept when nothing is chosen", BarKeys(0), "0=%.0f %.0f", g_down['0'], 0);
+    g_bar[11] = 0; BarClear(); Pad(LB, 0, 0, 0, 0, 0, 0); Frames(500); Pad(LB | R, 0, 0, 0, 0, 0, 0); Frames(80); Pad(0, 0, 0, 0, 0, 0, 0); Frames(300);
+    Check("empty hands: right gives the first slot", BarKeys('1'), "1=%.0f %.0f", g_down['1'], 0); g_bar[11] = 12;
+
+    /* a menu opens, or the player gets into a car, while the bar is open */
+    BarClear(); Pad(LB, 0, 0, 0, 0, 0, 0); Frames(500); Pad(LB | R, 0, 0, 0, 0, 0, 0); Frames(80); Focus(0x65636172); Frames(100);
+    a = Slot(); Pad(0, 0, 0, 0, 0, 0, 0); Frames(300); Check("into a car with the bar open: bar gone, no key", !a && BarKeys(0), "slot=%.0f %.0f", a, 0);
+    Focus(0x706c6179); Frames(100);
+    Set(NULL, NULL); Frames(60);
+}
+
 static void TestTapHold(void)
 {
     const WORD BK = XINPUT_GAMEPAD_BACK;
@@ -738,7 +796,7 @@ int main(int argc, char **argv)
     Pad(0, 0, 0, 0, 0, 0, 0); Sleep(300);
 
     if (argc > 2 && !strcmp(argv[2], "car")) { TestOldKey(); TestCarLook(px); TestMapMode(px); printf("\n%d failure(s), car view and map only\n", g_fail); Quit(g_fail ? 1 : 0); }
-    if (argc > 2) { TestCarLook(px); TestLoot(); TestVehicleMenu(); TestTalkMode(); TestMapMode(px); TestPopups(px); printf("\n%d failure(s), loot, conversation and map tests only\n", g_fail); Quit(g_fail ? 1 : 0); }
+    if (argc > 2) { TestWeaponBar(px); TestCarLook(px); TestLoot(); TestVehicleMenu(); TestTalkMode(); TestMapMode(px); TestPopups(px); printf("\n%d failure(s), loot, conversation and map tests only\n", g_fail); Quit(g_fail ? 1 : 0); }
 
     Run(60, 0.7);
     printf("      idle detail:"); for (int i = 0; i < NID; i++) printf(" %x=%.3f", ids[i], acc[i]); puts("");
@@ -810,6 +868,7 @@ int main(int argc, char **argv)
     TestVehicle(kW, kD);
     TestCarLook(px);
     TestTapHold();
+    TestWeaponBar(px);
     TestLoot();
     TestVehicleMenu();
     TestNames();
