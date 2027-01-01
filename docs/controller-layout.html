@@ -9,7 +9,7 @@ svg{display:block;font-family:"Segoe UI",Arial,sans-serif}
 .k{fill:#f1eddf;font-size:17px;font-weight:700;text-anchor:middle}
 .r{fill:#f1eddf;font-size:19px}
 .line{fill:none;stroke:#8b917e;stroke-width:1.6}
-</style></head><body><svg id="c" xmlns="http://www.w3.org/2000/svg" width="1600" height="1444" viewBox="0 0 1600 1444"></svg>
+</style></head><body><svg id="c" xmlns="http://www.w3.org/2000/svg" width="1600" height="1568" viewBox="0 0 1600 1568"></svg>
 <script>
 // Source of controller-layout.png. Matches the defaults in src\controller.ini.
 const out = [];
@@ -17,7 +17,7 @@ const add = s => out.push(s);
 const text = (x, y, s, c, a) => add(`<text x="${x}" y="${y}" class="${c}"${a ? ` text-anchor="${a}"` : ''}>${s}</text>`);
 const col = { A: '#7cc06a', B: '#e2665a', X: '#6aa5e0', Y: '#e8c34f' };
 
-add('<rect width="1600" height="1444" fill="#191d17"/>');
+add('<rect width="1600" height="1568" fill="#191d17"/>');
 text(60, 62, 'Boiling Point: Road to Hell', 't" style="font-size:32px');
 text(60, 92, 'Xbox controller layout, mod version 1.9', 's" style="font-size:19px');
 
@@ -65,6 +65,7 @@ text(lx, 326, 'Press (L3): slow walk', 's', 'end');
 text(lx, 427, 'D-pad', 't" style="fill:#aeb3a2;font-weight:400', 'end');
 [['Up', 'Inventory'], ['Down', 'Map'], ['Left', 'Quick save'], ['Right', 'Quick load']].forEach(([d, a], i) =>
   text(lx, 454 + i * 26, `<tspan fill="#f1eddf">${a}</tspan><tspan dx="10">${d}</tspan>`, 's', 'end'));
+text(lx, 560, 'Hold up / down: 3rd / 4th car action', 'h', 'end');
 text(736, 112, '<tspan fill="#aeb3a2" font-weight="400">Back</tspan><tspan dx="10">Objectives</tspan>', 't', 'end');
 text(736, 138, 'Hold: second layer, see below', 'h', 'end');
 text(864, 112, '<tspan fill="#aeb3a2" font-weight="400">Start</tspan><tspan dx="10">Menu</tspan>', 't');
@@ -100,8 +101,8 @@ panel(560, 'In vehicles', 'Other buttons work as on foot', [
   ['X', 'Jump key'], ['Y', 'Open / use'], ['L3', 'Reload'], ['RB', 'Fire'], ['LB', 'Aim, or look back (1st person)']]);
 panel(1060, 'In menus', 'Also the inventory', [
   ['Left stick', 'Move cursor'], ['D-pad', 'Move cursor, or change amount'], ['A', 'Left click, or accept a popup'], ['B', 'Esc / back, or decline'],
-  ['X', 'Right click'], ['Y', 'Enter'], ['LB', 'Scroll down'], ['RB', 'Scroll up'], ['Back', 'Objectives'], ['Start', 'Esc / back']]);
-// map and conversations, wide strips under the panels
+  ['X', 'Right click'], ['Y', 'Enter'], ['LB', 'Scroll down'], ['RB', 'Scroll up'], ['Back', 'Objectives'], ['Start', 'Esc / back'], ['Saving', 'A on an empty place names it']]);
+// holding LB or RB, map and conversations, wide strips under the panels
 const strip = (top, title, sub, items) => {
 add(`<rect x="60" y="${top}" width="1480" height="104" rx="14" fill="#23281f" stroke="#3d4537" stroke-width="1.5"/>`);
 text(86, top + 40, title, 't" style="font-size:24px');
@@ -113,8 +114,9 @@ items.forEach(([x, b, a]) => {
   text(x + (col[b] ? 42 : 130), y + 7, a, 'r');
 });
 };
-strip(1158, 'On the map', 'Other buttons as in menus', [[380, 'Right stick', 'Move the map'], [800, 'Left stick', 'or D-pad: move cursor'], [1180, 'A', 'Left click']]);
-strip(1282, 'In conversations', 'Y works as A, Start as B', [[380, 'Left stick', 'or D-pad: choose an answer'], [800, 'A', 'Confirm, or skip the speech'], [1180, 'B', 'Leave, if the game allows it']]);
-text(60, 1420, 'Default layout. Holding takes 0.35 seconds, so a tap on LB, X, B or Back, or on RB or Y at loot or a car, works when you let go. Change buttons in controller.ini.', 's');
+strip(1158, 'While you hold LB or RB', 'Weapons (LB), actions (RB)', [[380, 'Right stick', 'or D-pad left / right: choose'], [800, 'Let go', 'Use the highlighted one'], [1180, 'B', 'RB list: never mind']]);
+strip(1282, 'On the map', 'Other buttons as in menus', [[380, 'Right stick', 'Move the map'], [800, 'Left stick', 'or D-pad: move cursor'], [1180, 'A', 'Left click']]);
+strip(1406, 'In conversations', 'Y works as A, Start as B', [[380, 'Left stick', 'or D-pad: choose an answer'], [800, 'A', 'Confirm, or skip the speech'], [1180, 'B', 'Leave, if the game allows it']]);
+text(60, 1544, 'Default layout. Holding takes 0.35 seconds, so a tap on LB, X, B or Back, or on RB or Y at loot or a car, works when you let go. Change buttons in controller.ini.', 's');
 document.getElementById('c').innerHTML = out.join('');
 </script></body></html>
