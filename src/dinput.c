@@ -1403,10 +1403,10 @@ static void StartOnce(void)
     IniChanged();
     LoadConfig();
 #ifdef BPC_ASI
-    Log("%s 1.10 test 3, ASI plugin", kName);
+    Log("%s 1.10, ASI plugin", kName);
     if (IniF("HudScale", 1, 1, 4) > 1) Log("HudScale in controller.ini does nothing here, use hudscale.asi and hudscale.ini");
 #else
-    Log("%s 1.10 test 3", kName);
+    Log("%s 1.10", kName);
     HudInstall(HudScale(), 1);
     Log("%s", g_hudState);
 #endif

@@ -20,5 +20,6 @@ if ($Test) {
     Invoke-Gcc -std=gnu11 -O1 -Wall -Wno-cast-function-type -msse2 -mstackrealign -static -o "$root\build\test\harness.exe" "$root\test\harness.c" -luser32 -lwinmm
     Invoke-Gcc -std=gnu11 -O1 -Wall -Wno-cast-function-type -Wno-parentheses -msse2 -mstackrealign -static -o "$root\build\test\fit.exe" "$root\test\fit.c"
     Invoke-Gcc -std=gnu11 -O1 -Wall -Wno-cast-function-type -msse2 -mstackrealign -static -o "$root\build\test\hud.exe" "$root\test\hud.c"
+    Invoke-Gcc -std=gnu11 -O1 -Wall -Wno-cast-function-type -msse2 -mstackrealign -static -o "$root\build\test\asi.exe" "$root\test\asi.c"
 }
 Get-ChildItem "$root\build" -Recurse -File | ForEach-Object { "$($_.Length)`t$($_.FullName.Substring($root.Length + 1))" }

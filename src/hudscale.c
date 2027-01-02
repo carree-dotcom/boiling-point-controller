@@ -42,7 +42,7 @@ static void Start(int last)
     /* Has the game already asked for the screen size? Then it needs the late way. */
     int late = GetModuleHandleA("Xenus.exe") == (HMODULE)0x59000000 && *(void **)0x5b5d6474;
     done = HudInstall(scale, late) || last;
-    if (done) Log("Boiling Point HUD scale 1.10 test 3: %s", g_hudState);
+    if (done) Log("Boiling Point HUD scale 1.10: %s", g_hudState);
 }
 
 void __cdecl InitializeASI(void) { Start(1); }

@@ -150,7 +150,7 @@ dependencies and `GAME.INI` to `build\test` first, then run
 ## HUD size
 
 The game draws its HUD in fixed pixels, so at 2560x1440 the texts are tiny on a TV. `HudScale` in
-`controller.ini` (`hudscale.ini` for the plugin) enlarges the HUD, help windows and texts: 1 = off (default), 2 suits 1440p, 1.5 suits 1080p.
+`controller.ini` (`hudscale.ini` for the plugin) enlarges the HUD, help windows and texts: 1 = off, 2 suits 1440p, 1.5 suits 1080p. It starts at 1 in `controller.ini` and at 1.5 in `hudscale.ini`.
 The 3D world keeps its full resolution. Restart the game after changing it.
 
 Tried in the game at 2560x1440 with scale 2: menus, help windows, conversations, inventory, map and driving. A weapon
