@@ -35,7 +35,8 @@ the other:
 3. Put the plugins you want and their `.ini` files in the folder `plugins`. The logs are written there too.
 
 `HudScale` in `controller.ini` only works for `DINPUT.dll`, which still does both. If both versions are installed, the
-plugin does nothing and its log says so. Tried with Ultimate ASI Loader 10.1.5 and the Unofficial Patch, up to the main menu.
+plugin does nothing and its log says so. Tried in the game with Ultimate ASI Loader 10.1.5 and
+the Unofficial Patch, for a short time and in a 1280x720 window. Not tried together with Radio Mod.
 
 Turn Steam Input off for this game (Steam > game Properties > Controller >
 Disable Steam Input). A Steam layout that also sends keys causes double input.
