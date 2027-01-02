@@ -73,7 +73,7 @@ static const char *const kLayer[B_COUNT] = {
     [B_UP] = "P", [B_DOWN] = "TAB", [B_LEFT] = "J", [B_RIGHT] = "H" };
 
 typedef struct {
-    int enabled, analogMove, invertY, log, menuCursor, vehicleTriggers, prompts, backLayer, popupButtons, saveName, holdAim;
+    int enabled, analogMove, invertY, log, menuCursor, vehicleTriggers, prompts, backLayer, popupButtons, saveName, holdAim, walkAim;
     float lookX, lookY, lookCurve, dzLeft, dzRight, trigger, moveCurve, strafeScale;
     float carLook, carLookBack;
     float cursorSpeed, dpadSpeed, mapSpeed, dzTrigger, holdTime;
@@ -180,6 +180,7 @@ static void LoadConfig(void)
     c.popupButtons = IniF("PopupButtons", 1, 0, 1) != 0;
     c.saveName = IniF("SaveName", 1, 0, 1) != 0;
     c.holdAim     = IniF("HoldToAim", 1, 0, 1) != 0;
+    c.walkAim     = IniF("AimWhileWalking", 1, 0, 1) != 0;
     c.holdTime    = IniF("HoldTime", 0.35f, 0.1f, 2);
     c.dzTrigger   = IniF("ThrottleDeadzone", 0.12f, 0, 0.9f);
     g_cfg.log = c.log;
@@ -932,7 +933,7 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
     else if (g_barSlot) { BarMove(rx, p->wButtons, now); barStick = TRUE; }
     if (!rx && !ry) barStick = FALSE;
     if (barStick) rx = ry = 0;
-    if (mode == MODE_FOOT && AimStep(aim, c.holdAim, now)) mouse |= 2;
+    if (mode == MODE_FOOT && AimStep(aim, c.holdAim, c.walkAim, now)) mouse |= 2;
     RunQueue(want, &mouse, &wheel);
     CheckStance();
     if (mode == MODE_MENU) {
@@ -1392,7 +1393,7 @@ static void StartOnce(void)
     DeleteFileA(g_logPath);
     IniChanged();
     LoadConfig();
-    Log("Boiling Point controller mod 1.10 test 1");
+    Log("Boiling Point controller mod 1.10 test 2");
     HudInstall(HudScale(), 1);
     Log("%s", g_hudState);
 #ifdef BPC_TEST

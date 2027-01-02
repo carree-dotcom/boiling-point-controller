@@ -68,8 +68,9 @@ quick save. `SaveName=0` switches this off. Code: `src/savename.c`.
 
 In the game the right mouse button is a switch: one press starts aiming, the next one ends it, and letting go does
 nothing. With `HoldToAim=1` you aim as long as you hold LT (on foot, the button set to `MOUSE2`). The game also ends aiming
-by itself. Turning the view fast no longer does that while LT is held. Walking while standing still does, as the game
-intends; aiming returns when you stand still with LT held. `HoldToAim=0` brings back the switch. If Magnify is on another
+by itself when you turn the view fast or walk. Neither does that while LT is held. Aiming while walking makes the game a
+bit easier; with `AimWhileWalking=0` walking ends it again, and aiming returns when you stand still with LT held.
+`HoldToAim=0` brings back the switch. If Magnify is on another
 key in the game, LT is a plain right mouse button. A real mouse works as before. Code: `src/aim.c`.
 
 ## Holding buttons

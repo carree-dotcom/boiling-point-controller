@@ -533,12 +533,24 @@ static void TestActions(HMODULE px)
 
 /* Stand-in for the game's aiming switch, fed with the mouse button the engine reads. */
 static struct { int on, kind, walk, clicks, was; } g_aim;
+static double WalkLimit(int at) { return **(double **)((BYTE *)GetModuleHandleA("game.dll") + at + 2); }
+/* Runs the comparison the game does after a press, for a player who walks: 1 = it ends aiming. */
+static int EndsAim(int kind)
+{
+    BYTE *at = (BYTE *)GetModuleHandleA("game.dll") + 0x751c2, *f = at + 5 + *(int *)(at + 1), r; static BYTE p[0x1a400];
+    p[0x1a020] = (BYTE)kind;
+    __asm__ volatile("push %%ebp\n mov %2, %%ebp\n call *%1\n pop %%ebp\n sete %0" : "=a"(r) : "c"(f), "d"(p) : "cc", "memory");
+    return r;
+}
+static int Rules(void) { return WalkLimit(0x72e66) == 0.5 && WalkLimit(0x75173) == 0.5 && EndsAim(2) && !EndsAim(3) && !EndsAim(0); }
+static int Lifted(void) { return WalkLimit(0x72e66) > 1e20 && WalkLimit(0x75173) > 1e20 && !EndsAim(2) && !EndsAim(3) && !EndsAim(0); }
 static void AimFrames(int ms)
 {
     for (double end = Now() + ms / 1000.0; Now() < end;) {
         Pump(); Poll(0.016f);
         const int b = (*(int *)(V + RVA_BTN) & 2) != 0;
-        if (b && !g_aim.was) { g_aim.clicks++; g_aim.on = g_aim.on ? 0 : g_aim.walk ? 0 : g_aim.kind; }
+        if (b && !g_aim.was) { g_aim.clicks++; g_aim.on = g_aim.on ? 0 : g_aim.walk && Rules() ? 0 : g_aim.kind; }
+        if (g_aim.on && g_aim.on != 4 && g_aim.walk && Rules()) g_aim.on = 0;
         g_aim.was = b;
         g_sv[0x1a020] = (BYTE)g_aim.on; *(float *)(g_sv + 0x1a2d4) = g_aim.walk ? 5.0f : 0;
         Sleep(12);
@@ -559,7 +571,15 @@ static void TestAim(HMODULE px)
     Pad(0, 255, 0, 0, 0, 0, 0); AimFrames(300); Check("Magnify on another key: a plain mouse button", g_aim.was && Limit() == 0.1, "down=%.0f limit=%.1f", g_aim.was, Limit());
     Pad(0, 0, 0, 0, 0, 0, 0); AimFrames(100); g_aim.on = 0; key[2] = -3; AimFrames(1500);
     Check("the game's turn limit looks at the mod", g && **(double **)(g + 0x6b0ee) == 0.1 && Limit() == 0.1, "%.2f %.2f", Limit(), 0.1);
-    Aim("hold LT: aims, one click", 255, 1500, 2, 1);
+    void (*Walk)(int) = (void *)GetProcAddress(px, "TestWalkAim"); BYTE *c = g + 0x751c2;
+    Check("the walking rules are the game's own", c[0] == 0xe8 && c[5] == 0x90 && c[6] == 0x90 && c[7] == 0x75 && Rules(), "%.2f %.2f", WalkLimit(0x72e66), WalkLimit(0x75173));
+    Walk(1); Aim("walking, hold LT: aims", 255, 1000, 2, 1 + 0 * (g_aim.walk = 1)); Check("the walking rules are lifted", Lifted(), "%g %g", WalkLimit(0x72e66), WalkLimit(0x75173));
+    g_aim.walk = 0; AimFrames(300); g_aim.walk = 1; AimFrames(300); Check("stop and walk again: still aims", g_aim.on == 2 && g_aim.clicks == 1, "aim=%.0f clicks=%.0f", g_aim.on, g_aim.clicks);
+    Aim("let go while walking: stops, one click", 0, 1000, 0, 1); Check("the game's own rules again", Rules() && Limit() == 0.1, "%.2f %.2f", WalkLimit(0x72e66), Limit());
+    Aim("walking, hold LT once more", 255, 800, 2, 1); g_aim.on = 0; Aim("new weapon while walking: aims again", 255, 800, 2, 1); Aim("let go", 0, 800, 0, 1);
+    g_aim.kind = 0; Aim("walking, a weapon that cannot aim: at most three clicks", 255, 2500, 0, 3); Aim("let go: nothing", 0, 600, 0, 0); g_aim.kind = 2;
+    g_aim.walk = 0; Walk(0); AimFrames(200);
+    Aim("hold LT: aims, one click", 255, 1500, 2, 1); Check("AimWhileWalking=0: the walking rules stay", Rules(), "%.2f %.2f", WalkLimit(0x72e66), WalkLimit(0x75173));
     Check("and turning does not end it", Limit() > 1e20 && **(double **)(g + 0x6b0ee) > 1e20, "%g %g", Limit(), 0);
     Aim("let go: stops, one click", 0, 1000, 0, 1); Check("normal turn limit again", Limit() == 0.1, "%.2f %.0f", Limit(), 0);
     Pad(0, 255, 0, 0, 0, 0, 0); AimFrames(20); Pad(0, 0, 0, 0, 0, 0, 0); AimFrames(1000); Check("short pull: not aiming afterwards", !g_aim.on, "aim=%.0f clicks=%.0f", g_aim.on, g_aim.clicks);
@@ -575,7 +595,7 @@ static void TestAim(HMODULE px)
     Disable(1); Pad(0, 0, 0, 0, 0, 0, 0); AimFrames(400); Enable(1); Aim("LT let go in a menu: stops afterwards", 0, 800, 0, 1);
     g_aim.on = 4; AimFrames(100); Aim("binoculars: LT puts them away, one click", 255, 1200, 0, 1); Aim("let go: nothing", 0, 800, 0, 0);
     Aim("aim", 255, 600, 3, 1); g_aim.on = 4; Aim("binoculars while LT is held: left alone", 255, 600, 4, 0); Aim("let go: left alone too", 0, 600, 4, 0);
-    g_aim.on = 0; AimFrames(100); Focus(0); key[0] = id; key[2] = code; Frames(60);
+    Walk(1); g_aim.on = 0; AimFrames(100); Focus(0); key[0] = id; key[2] = code; Frames(60);
     Pad(0, 255, 0, 0, 0, 0, 0); Poll(0.016f); Check("not on foot: a plain mouse button", (*(int *)(V + RVA_BTN) & 3) == 2, "bits=%.0f %.0f", *(int *)(V + RVA_BTN), 0);
     Pad(0, 0, 0, 0, 0, 0, 0); Poll(0.016f);
 }
