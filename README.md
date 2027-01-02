@@ -60,7 +60,7 @@ The mod follows what the game is doing and switches by itself:
 | --- | --- | --- |
 | On foot | normal play | the `[Buttons]` layout |
 | Vehicle | the player's input goes to a car, tank, boat, helicopter or plane | RT forward, LT backward, RB fire, LB right mouse button, A start engine / up, B stop engine / down, X jump key, L3 reload, stick only steers |
-| Menu | the engine has switched game input off (menu, inventory) | left stick / D-pad move the cursor, A left click, B Esc, X right click, LB / RB scroll |
+| Menu | the engine has switched game input off (menu, inventory) | left stick / D-pad move the cursor, A left click, B Esc, X right click (quest log: delete), LB / RB scroll |
 | Map | the map screen is open | right stick moves the map (`MapSpeed`), left stick or D-pad moves the cursor, other buttons as in menus. With the mouse the map still scrolls at the edge |
 | Conversation | the answers are on screen, or somebody speaks and you cannot walk away | left stick / D-pad choose an answer, A confirms it or skips the speech, B leaves if the game allows it. The highlighted answer shows the button instead of F1, F2 |
 
@@ -72,6 +72,10 @@ In a popup with a check mark and a cross (trading, containers, upgrading, "how m
 wherever the cursor is. Holding A still drags and X still moves things, so you can add more before you accept. With the
 cursor on the popup itself, a tab or a scroll bar, A stays a normal click. In "how many", D-pad left / right
 changes the amount by 1 and down / up by 10; hold it to repeat. `PopupButtons=0` switches this off. Code: `src/popup.c`.
+
+In the quest log (Back), X deletes the chosen quest, as the Delete key does. The game moves it to the deleted quests; choose it
+there and press X again to bring it back. The main story cannot be deleted. Change the button under `[QuestLog]` in
+`controller.ini`; any menu button can get another key there. Code: `src/questlog.c`.
 
 `MenuCursor=0` and `VehicleTriggers=0` in `controller.ini` switch these off.
 `controller.log` records every mode change, useful if a screen is not recognised.

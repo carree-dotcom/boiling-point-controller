@@ -222,6 +222,22 @@ static void TestSaveName(HMODULE px)
     *(int *)0x59de39a8 = 0; *(BYTE *)0x59de3989 = 0; *(BYTE *)0x59de392a = 0; *(BYTE *)0x5b5d5de4 = 0; memset(box, 0, 0x84bc); PutBack();
 }
 
+/* Delete in the quest log, by the game's own function for key messages. */
+static void TestQuestKey(HMODULE px)
+{
+    int (*Find)(void) = (void *)GetProcAddress(px, "FindQuestLog");
+    int (__cdecl *const message)(HWND, UINT, WPARAM, LPARAM) = (void *)0x59057b30;
+    static int quest[0x41d0 / 4]; int *const p = quest; DWORD *const flags = (DWORD *)0x5b561104; const DWORD was = *flags;
+    Check(Find && Find() == 1, "the quest log of this game version is recognised"); if (!Find || !Find()) return;
+    Stub(0x5905911a); Stub(0x59059120); PutP(0x5b58bb8c, p); int tab = 1; Put(0x5b58bb90, &tab);
+    #define DEL(t, f, log) (*(int *)0x5b58bb90 = (t), quest[3] = (f), *flags = (log), message(NULL, WM_KEYDOWN, VK_DELETE, 1), quest[3])
+    Check(DEL(1, 0, 0x8002) == 2, "Delete moves a side quest to the deleted ones");
+    Check(DEL(2, 2, 0x8002) == 0, "Delete on a deleted quest brings it back");
+    Check(DEL(0, 1, 0x8002) == 1, "the main story cannot be deleted");
+    Check(DEL(1, 0, 2) == 0, "without the quest log Delete does nothing");
+    *flags = was; PutBack();
+}
+
 /* The list in the corner, drawn by the game's own code: which colours do texts and boxes get? */
 static struct { int id, flags; DWORD color; char text[16]; } g_txt[64]; static int g_txts; static DWORD g_box[64]; static int g_boxes; static float g_quad[64][8];
 static void __cdecl ListRec(int id, int l, const float *p, const char *t, int f, DWORD c, int fl, const float *s) { (void)l; (void)p; (void)f; (void)s; if (g_txts < 64) { g_txt[g_txts].id = id; g_txt[g_txts].flags = fl; g_txt[g_txts].color = c; lstrcpynA(g_txt[g_txts++].text, t, 16); } }
@@ -327,7 +343,7 @@ int main(int argc, char **argv)
     int (*FindTalk)(void) = (void *)GetProcAddress(px, "FindTalk"); Check(FindTalk && FindTalk() == 1, "the answer list of this game version is recognised");
     TestScreens(px);
     TestPopupAnswers(px);
-    TestCarLook(px); TestBarReal(px); TestSaveName(px); TestCorner(px);
+    TestCarLook(px); TestBarReal(px); TestSaveName(px); TestQuestKey(px); TestCorner(px);
     const char *(*State)(void) = (void *)GetProcAddress(px, "HudTestState");
     Fn real = (Fn)(void *)GetProcAddress(ve, "HUD_AddObject_Text");
 

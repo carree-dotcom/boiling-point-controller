@@ -74,13 +74,15 @@ static const char *const kHold[B_COUNT] = { [B_LB] = "WEAPONBAR", [B_RB] = "ACTI
 static const char *const kLayer[B_COUNT] = {
     [B_A] = "K", [B_B] = "B", [B_X] = "V", [B_Y] = "L", [B_LB] = "F9", [B_RB] = "F10", [B_R3] = "F11",
     [B_UP] = "P", [B_DOWN] = "TAB", [B_LEFT] = "J", [B_RIGHT] = "H" };
+/* While the quest log is open. NULL = as in other menus. */
+static const char *const kQuest[B_COUNT] = { [B_X] = "DELETE" };
 
 typedef struct {
     int enabled, analogMove, invertY, log, menuCursor, vehicleTriggers, prompts, backLayer, popupButtons, saveName, holdAim, walkAim;
     float lookX, lookY, lookCurve, dzLeft, dzRight, trigger, moveCurve, strafeScale;
     float carLook, carLookBack;
     float cursorSpeed, dpadSpeed, mapSpeed, dzTrigger, holdTime;
-    Action map[MODE_COUNT][B_COUNT], hold[B_COUNT], layer[B_COUNT];
+    Action map[MODE_COUNT][B_COUNT], hold[B_COUNT], layer[B_COUNT], quest[B_COUNT];
 } Config;
 
 static Config g_cfg;                    /* guarded by g_lock */
@@ -203,6 +205,8 @@ static void LoadConfig(void)
         c.hold[i] = ParseAction(b);
         IniStr("BackLayer", kButtons[i].name, kLayer[i] ? kLayer[i] : "NONE", b, sizeof b);
         c.layer[i] = ParseAction(b);
+        IniStr("QuestLog", kButtons[i].name, kQuest[i] ? kQuest[i] : "NONE", b, sizeof b);
+        c.quest[i] = ParseAction(b);
     }
     EnterCriticalSection(&g_lock);
     g_cfg = c;
@@ -257,6 +261,7 @@ int FixTextFit(void);
 #include "talk.c"
 #include "map.c"
 #include "popup.c"
+#include "questlog.c"
 #include "savename.c"
 #include "carlook.c"
 #include "weapons.c"
@@ -281,6 +286,7 @@ static void FindEngine(void)
     if (FixScreens() != 3) Log("map or answer labels not recognised (%d)", g_labelFixed | g_mapFixed << 1);
     if (!FindPopup()) Log("popups not recognised, A and B click and press Esc there");
     if (!FindSaveName()) Log("save screen not recognised, new saves need a keyboard");
+    if (!FindQuestLog()) Log("quest log not recognised, no button to delete a quest");
     if (!FindList()) Log("corner list not recognised, ACTIONS does nothing");
     if (!g_kmGetFlag) Log("kmGetFlag not found, no menu mode");
     if (!g_clGetFocus || !g_clEnt) Log("clGetFocus or cl_ent not found, no vehicle mode");
@@ -876,6 +882,8 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
             } else if (mode == MODE_TALK) {
                 g_btn[i].state = S_NONE;
                 if (talk) TalkButton(c.map[mode][i], talk, now);
+            } else if (mode == MODE_MENU && c.quest[i].type != ACT_NONE && QuestLogOpen()) {
+                Start(i, c.quest[i], &wheel);
             } else if (useLayer && i == B_BACK) {
                 g_btn[i].state = S_WAIT;
                 g_layerUsed = FALSE;
@@ -1403,10 +1411,10 @@ static void StartOnce(void)
     IniChanged();
     LoadConfig();
 #ifdef BPC_ASI
-    Log("%s 1.10, ASI plugin", kName);
+    Log("%s 1.11 test 1, ASI plugin", kName);
     if (IniF("HudScale", 1, 1, 4) > 1) Log("HudScale in controller.ini does nothing here, use hudscale.asi and hudscale.ini");
 #else
-    Log("%s 1.10", kName);
+    Log("%s 1.11 test 1", kName);
     HudInstall(HudScale(), 1);
     Log("%s", g_hudState);
 #endif

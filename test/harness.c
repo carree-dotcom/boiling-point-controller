@@ -847,6 +847,28 @@ static void TestPopups(HMODULE px)
     Is(0, 0, 0, -1, 0, 0); Enable(1); Sleep(60); Pump(); Zero();
 }
 
+/* X in the quest log is Delete, in other menus the right mouse button. */
+static void TestQuestLogButton(HMODULE px)
+{
+    void (*Talk)(DWORD, int, int) = (void *)GetProcAddress(px, "TestTalk"); void (*Log)(int) = (void *)GetProcAddress(px, "TestQuestLog");
+    static const struct { DWORD f; int menu, known; WORD b; int del, right, left; const char *n; } k[] = {
+        { 0x8002, 0, 1, XINPUT_GAMEPAD_X, 1, 0, 0, "quest log: X = Delete once, no right click" },
+        { 0x8002, 0, 1, XINPUT_GAMEPAD_A, 0, 0, 1, "quest log: A is still a click" },
+        { 0x22, 0, 1, XINPUT_GAMEPAD_X, 0, 1, 0, "inventory: X = right click, no Delete" },
+        { 0x1000002, 0, 1, XINPUT_GAMEPAD_X, 0, 1, 0, "map: X = right click, no Delete" },
+        { 0x4008002, 0, 1, XINPUT_GAMEPAD_X, 0, 1, 0, "help window over the quest log: no Delete" },
+        { 0x8008002, 0, 1, XINPUT_GAMEPAD_X, 0, 1, 0, "text input over the quest log: no Delete" },
+        { 0x8002, 1, 1, XINPUT_GAMEPAD_X, 0, 1, 0, "main menu over the quest log: no Delete" },
+        { 0x8002, 0, 0, XINPUT_GAMEPAD_X, 0, 1, 0, "unknown game version: no Delete" } };
+    Disable(1); Sleep(40);
+    for (int i = 0; i < (int)(sizeof k / sizeof *k); i++) {
+        Talk(k[i].f, 0, k[i].menu); Log(k[i].known); Centre(); Sleep(60); Pump(); Zero(); ZeroMemory(g_msg, sizeof g_msg);
+        Pad(k[i].b, 0, 0, 0, 0, 0, 0); Sleep(600); Pump(); Pad(0, 0, 0, 0, 0, 0, 0); Sleep(80); Pump();
+        Check(k[i].n, g_down[VK_DELETE] == k[i].del && g_msg[4] == k[i].right && g_msg[5] == k[i].right && g_msg[1] == k[i].left, "delete=%.0f right=%.0f", g_down[VK_DELETE], g_msg[4]);
+    }
+    Log(0); Talk(0, 0, 0); Enable(1); Sleep(60); Pump(); Zero();
+}
+
 /* The right stick in a car: turns the view, not the wheels. The camera itself is tested in hud.c. */
 static void TestCarLook(HMODULE px)
 {
@@ -952,7 +974,7 @@ int main(int argc, char **argv)
 
     if (argc > 2 && !strcmp(argv[2], "car")) { TestOldKey(); TestCarLook(px); TestMapMode(px); printf("\n%d failure(s), car view and map only\n", g_fail); Quit(g_fail ? 1 : 0); }
     if (argc > 2 && !strcmp(argv[2], "aim")) { TestAim(px); printf("\n%d failure(s), aiming only\n", g_fail); Quit(g_fail ? 1 : 0); }
-    if (argc > 2) { TestWeaponBar(px); TestCarLook(px); TestLoot(); TestVehicleMenu(); TestActions(px); TestTalkMode(); TestMapMode(px); TestPopups(px); printf("\n%d failure(s), loot, conversation and map tests only\n", g_fail); Quit(g_fail ? 1 : 0); }
+    if (argc > 2) { TestWeaponBar(px); TestCarLook(px); TestLoot(); TestVehicleMenu(); TestActions(px); TestTalkMode(); TestMapMode(px); TestPopups(px); TestQuestLogButton(px); printf("\n%d failure(s), loot, conversation and map tests only\n", g_fail); Quit(g_fail ? 1 : 0); }
 
     Run(60, 0.7);
     printf("      idle detail:"); for (int i = 0; i < NID; i++) printf(" %x=%.3f", ids[i], acc[i]); puts("");
@@ -1032,7 +1054,7 @@ int main(int argc, char **argv)
     TestOldKey();
     TestMenu();
     TestTalkMode();
-    TestMapMode(px); TestPopups(px);
+    TestMapMode(px); TestPopups(px); TestQuestLogButton(px);
 
     Pad(XINPUT_GAMEPAD_A, 0, 255, 0, 1, 0, 0); Pump(); g_up[VK_SPACE] = 0;
     Connect(0); Sleep(60); Pump(); Run(60, 0.3);
