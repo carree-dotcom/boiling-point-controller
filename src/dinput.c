@@ -15,6 +15,9 @@
  * D-pad move the Windows cursor, which is what the game's menus use).
  *
  * No game file is modified.
+ *
+ * Two builds: DINPUT.dll, as above and with HUD scaling, and controller.asi (BPC_ASI), a plugin
+ * for an ASI loader without HUD scaling (that is hudscale.asi, see hudscale.c).
  */
 #define WIN32_LEAN_AND_MEAN
 #define COBJMACROS
@@ -151,7 +154,9 @@ static float IniF(const char *key, float def, float lo, float hi)
 }
 
 /* Read once: the HUD cannot change size while the game runs. */
+#ifndef BPC_ASI
 static float HudScale(void) { return IniF("HudScale", 1, 1, 4); }
+#endif
 
 static void LoadConfig(void)
 {
@@ -213,7 +218,9 @@ static BOOL IniChanged(void)
     return TRUE;
 }
 
+#ifndef BPC_ASI
 #include "hud.c"
+#endif
 
 /* ---- game mode ----------------------------------------------------------- */
 
@@ -1386,6 +1393,8 @@ static HMODULE LoadSystem(const char *name)
     return LoadLibraryA(p);
 }
 
+static const char kName[] = "Boiling Point controller mod";   /* also how AsiStart recognises another copy */
+
 static void StartOnce(void)
 {
     static LONG started;
@@ -1393,9 +1402,14 @@ static void StartOnce(void)
     DeleteFileA(g_logPath);
     IniChanged();
     LoadConfig();
-    Log("Boiling Point controller mod 1.10 test 2");
+#ifdef BPC_ASI
+    Log("%s 1.10 test 3, ASI plugin", kName);
+    if (IniF("HudScale", 1, 1, 4) > 1) Log("HudScale in controller.ini does nothing here, use hudscale.asi and hudscale.ini");
+#else
+    Log("%s 1.10 test 3", kName);
     HudInstall(HudScale(), 1);
     Log("%s", g_hudState);
+#endif
 #ifdef BPC_TEST
     extern DWORD WINAPI TestXInput(DWORD, XINPUT_STATE *);
     g_xinput = TestXInput;
@@ -1412,10 +1426,13 @@ static void StartOnce(void)
     if (t) CloseHandle(t);
 }
 
+typedef HRESULT (WINAPI *Create_t)(HINSTANCE, DWORD, LPDIRECTINPUTA *, LPUNKNOWN);
+static Create_t g_next;                 /* ASI plugin: what the game would have called without this mod */
+
 HRESULT WINAPI Proxy_DirectInputCreateA(HINSTANCE inst, DWORD ver, LPDIRECTINPUTA *out, LPUNKNOWN outer)
 {
-    typedef HRESULT (WINAPI *Create_t)(HINSTANCE, DWORD, LPDIRECTINPUTA *, LPUNKNOWN);
     static Create_t real;
+    if (!real) real = g_next;
     if (!real) {
         HMODULE h = LoadSystem("dinput.dll");
         if (h) real = (Create_t)(void *)GetProcAddress(h, "DirectInputCreateA");
@@ -1433,6 +1450,58 @@ HRESULT WINAPI Proxy_DirectInputCreateA(HINSTANCE inst, DWORD ver, LPDIRECTINPUT
     return hr;
 }
 
+#ifdef BPC_ASI
+/* Is this function part of another copy of this mod, such as an (older) DINPUT.dll? */
+static BOOL IsThisMod(const void *f)
+{
+    MEMORY_BASIC_INFORMATION mi;
+    BYTE *p;
+    if (!VirtualQuery(f, &mi, sizeof mi) || mi.Type != MEM_IMAGE) return FALSE;
+    BYTE *base = mi.AllocationBase;
+    for (p = base; VirtualQuery(p, &mi, sizeof mi) && mi.AllocationBase == base; p += mi.RegionSize) {
+        p = mi.BaseAddress;
+        if (mi.State != MEM_COMMIT || (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) continue;
+        for (SIZE_T i = 0; i + sizeof kName <= mi.RegionSize; i++)
+            if (p[i] == kName[0] && !memcmp(p + i, kName, sizeof kName - 1)) return TRUE;
+    }
+    return FALSE;
+}
+
+/* Puts the mod where vital.dll keeps the address of DirectInputCreateA. Called while the plugin
+ * loads and by the ASI loader afterwards; the first time that vital.dll is there counts. */
+static void AsiStart(void)
+{
+    static int done;
+    BYTE *v = (BYTE *)(void *)GetModuleHandleA("vital.dll");
+    if (done || !v) return;
+    IMAGE_NT_HEADERS *nt = (void *)(v + ((IMAGE_DOS_HEADER *)(void *)v)->e_lfanew);
+    DWORD at = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress, old;
+    if (!at) return;
+    for (IMAGE_IMPORT_DESCRIPTOR *i = (void *)(v + at); i->Name; i++) {
+        if (lstrcmpiA((char *)v + i->Name, "DINPUT.dll") || !i->OriginalFirstThunk) continue;
+        DWORD *n = (void *)(v + i->OriginalFirstThunk);
+        void **t = (void *)(v + i->FirstThunk);
+        for (; *n; n++, t++) {
+            if ((*n & 0x80000000) || strcmp((char *)v + *n + 2, "DirectInputCreateA")) continue;
+            done = 1;
+            if (IsThisMod(*t)) {
+                DeleteFileA(g_logPath);
+                LoadConfig();
+                Log("the controller mod is already loaded from another file (DINPUT.dll?), this copy does nothing");
+                return;
+            }
+            g_next = (Create_t)*t;
+            if (!VirtualProtect(t, sizeof *t, PAGE_EXECUTE_READWRITE, &old)) return;
+            *t = (void *)Proxy_DirectInputCreateA;
+            VirtualProtect(t, sizeof *t, old, &old);
+            return;
+        }
+    }
+}
+
+void __cdecl InitializeASI(void) { AsiStart(); }
+#endif
+
 BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID r)
 {
     (void)r;
@@ -1446,7 +1515,11 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID r)
         lstrcpyA(g_logPath, g_iniPath);
         lstrcatA(g_iniPath, "controller.ini");
         lstrcatA(g_logPath, "controller.log");
+#ifdef BPC_ASI
+        AsiStart();
+#else
         HudInstall(HudScale(), 0);      /* before the game makes its fonts */
+#endif
     } else if (why == DLL_PROCESS_DETACH) {
         /* Never leave a key stuck in Windows when the game closes. */
         for (int vk = 1; vk < 256; vk++) if (g_keyDown[vk]) SendKey(vk, FALSE);

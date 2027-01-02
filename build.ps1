@@ -1,4 +1,4 @@
-# Builds build\DINPUT.dll. With -Test also builds the test DLL and harness.
+# Builds build\DINPUT.dll and the ASI plugins in build\plugins. With -Test also builds the test DLL and harness.
 param([switch]$Test)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
@@ -10,6 +10,10 @@ function Invoke-Gcc { & gcc @args; if ($LASTEXITCODE) { throw "gcc failed ($LAST
 New-Item -ItemType Directory -Force "$root\build", "$root\build\test" | Out-Null
 Invoke-Gcc @flags -shared -o "$root\build\DINPUT.dll" "$root\src\dinput.c" "$root\src\dinput.def" @libs
 Copy-Item "$root\src\controller.ini" "$root\build\controller.ini" -Force
+New-Item -ItemType Directory -Force "$root\build\plugins" | Out-Null
+Invoke-Gcc @flags -DBPC_ASI -shared -o "$root\build\plugins\controller.asi" "$root\src\dinput.c" "$root\src\asi.def" @libs
+Invoke-Gcc @flags -shared -o "$root\build\plugins\hudscale.asi" "$root\src\hudscale.c" "$root\src\asi.def" @libs
+Copy-Item "$root\src\controller.ini", "$root\src\hudscale.ini" "$root\build\plugins" -Force
 if ($Test) {
     Invoke-Gcc @flags -DBPC_TEST -shared -o "$root\build\test\DINPUT.dll" "$root\src\dinput.c" "$root\test\hooks.c" "$root\src\dinput.def" @libs
     Copy-Item "$root\src\controller.ini" "$root\build\test\controller.ini" -Force

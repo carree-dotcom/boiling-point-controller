@@ -19,6 +19,24 @@ Copy `build\DINPUT.dll` and `build\controller.ini` to the folder with `Xenus.exe
 
 To uninstall, delete `DINPUT.dll`, `controller.ini` and `controller.log` there.
 
+### As ASI plugins
+
+Use this if you already have an ASI loader, for example for another mod. There are two plugins, and each works without
+the other:
+
+| Plugin | Does | Settings |
+| --- | --- | --- |
+| `controller.asi` | the controller | `controller.ini` |
+| `hudscale.asi` | larger HUD and texts, see "HUD size" | `hudscale.ini` |
+
+1. Put the Win32 version of [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases) next to
+   `Xenus.exe`, named `dinput.dll` or `winmm.dll`. The game does not load the name `dinput8.dll`.
+2. Delete this mod's own `DINPUT.dll` first if you have it. To Windows that is the same name as `dinput.dll`.
+3. Put the plugins you want and their `.ini` files in the folder `plugins`. The logs are written there too.
+
+`HudScale` in `controller.ini` only works for `DINPUT.dll`, which still does both. If both versions are installed, the
+plugin does nothing and its log says so. Tried with Ultimate ASI Loader 10.1.5 and the Unofficial Patch, up to the main menu.
+
 Turn Steam Input off for this game (Steam > game Properties > Controller >
 Disable Steam Input). A Steam layout that also sends keys causes double input.
 
@@ -122,7 +140,7 @@ otherwise walking speed would depend on frame rate.
 
 ## Build and test
 
-`.\build.ps1` builds the DLL. It needs w64devkit (x86) in `tools\w64devkit`.
+`.\build.ps1` builds the DLL and, in `build\plugins`, the ASI plugins. It needs w64devkit (x86) in `tools\w64devkit`.
 
 `.\build.ps1 -Test` also builds `build\test\harness.exe`, which runs the game's
 own `vital.dll` with a simulated controller. Copy `vital.dll`, its DLL and `.dlv`
@@ -132,7 +150,7 @@ dependencies and `GAME.INI` to `build\test` first, then run
 ## HUD size
 
 The game draws its HUD in fixed pixels, so at 2560x1440 the texts are tiny on a TV. `HudScale` in
-`controller.ini` enlarges the HUD, help windows and texts: 1 = off (default), 2 suits 1440p, 1.5 suits 1080p.
+`controller.ini` (`hudscale.ini` for the plugin) enlarges the HUD, help windows and texts: 1 = off (default), 2 suits 1440p, 1.5 suits 1080p.
 The 3D world keeps its full resolution. Restart the game after changing it.
 
 Tried in the game at 2560x1440 with scale 2: menus, help windows, conversations, inventory, map and driving. A weapon

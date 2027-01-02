@@ -1,5 +1,5 @@
 /*
- * HUD scale. Included by dinput.c.
+ * HUD scale. Included by dinput.c (DINPUT.dll) and hudscale.c (hudscale.asi).
  *
  * Xenus.exe lays out the HUD, menus and texts in pixels and draws them through functions it
  * imports from DX8RENDER.dll and verender2.dll. With HudScale above 1 it gets to see a
@@ -251,6 +251,7 @@ static const struct { const char *dll, *name; void *to; Fn *real; } kHud[] = {
     { "verender2.dll", "HUD_AddObject_Model", (void *)H_AddModel, &o_AddModel },
     { "verender2.dll", "VE_SetCallBack", (void *)H_SetCallBack, &o_SetCallBack },
 };
+static const char kHudTaken[] = "HUD scale: something else already replaces the game's drawing, perhaps another copy of this mod. HUD left alone";
 #define HUD_HOOKS (int)(sizeof kHud / sizeof *kHud)
 
 static BOOL Poke(void *at, void *value)
@@ -292,12 +293,14 @@ int HudInstall(float scale, int late)
     g_hudState = "HUD scale: this version of the game is not recognised, HUD left alone";
     if (x != (BYTE *)0x59000000 || !ve || !dx) return 0;
     if (!VirtualQuery(x + 0x5765b, &mi, sizeof mi) || mi.State != MEM_COMMIT || (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return 0;
+    /* the one instruction that an installed copy has changed: same opcode, other address */
+    if (x[0x4edd5] == 0xa1 && memcmp(x + 0x4edd6, "\x74\x64\x5d\x5b", 4)) { g_hudState = kHudTaken; return 0; }
     if (memcmp(x + 0x5765b, "\xa3\x74\x64\x5d\x5b", 5) || memcmp(x + 0x4edd5, "\xa1\x74\x64\x5d\x5b\x8d\xb0\xb0", 8)
         || memcmp(x + 0x57b30, "\x8b\x44\x24\x08\x3d\x00\x02\x00", 8)) return 0;
     for (int i = 0; i < HUD_HOOKS; i++) {
         void *f = (void *)GetProcAddress(kHud[i].dll[0] == 'D' ? dx : ve, kHud[i].name);
         slot[i] = FindImport((HMODULE)(void *)x, f);
-        if (!slot[i]) return 0;
+        if (!slot[i]) { g_hudState = kHudTaken; return 0; }
         *(void **)kHud[i].real = f;
     }
     *(void **)&o_BeginFrame = (void *)GetProcAddress(dx, "Render_BeginFrame");
