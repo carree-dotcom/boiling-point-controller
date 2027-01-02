@@ -64,6 +64,14 @@ load / save screen with the controller, the mod types a name for you: SAVE 4 to 
 The game adds the date and time itself. With a keyboard you can still change the name. The first three places belong to
 quick save. `SaveName=0` switches this off. Code: `src/savename.c`.
 
+## Aiming
+
+In the game the right mouse button is a switch: one press starts aiming, the next one ends it, and letting go does
+nothing. With `HoldToAim=1` you aim as long as you hold LT (on foot, the button set to `MOUSE2`). The game also ends aiming
+by itself. Turning the view fast no longer does that while LT is held. Walking while standing still does, as the game
+intends; aiming returns when you stand still with LT held. `HoldToAim=0` brings back the switch. If Magnify is on another
+key in the game, LT is a plain right mouse button. A real mouse works as before. Code: `src/aim.c`.
+
 ## Holding buttons
 
 | Setting in `controller.ini` | What it does |

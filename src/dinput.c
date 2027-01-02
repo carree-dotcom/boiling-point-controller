@@ -73,7 +73,7 @@ static const char *const kLayer[B_COUNT] = {
     [B_UP] = "P", [B_DOWN] = "TAB", [B_LEFT] = "J", [B_RIGHT] = "H" };
 
 typedef struct {
-    int enabled, analogMove, invertY, log, menuCursor, vehicleTriggers, prompts, backLayer, popupButtons, saveName;
+    int enabled, analogMove, invertY, log, menuCursor, vehicleTriggers, prompts, backLayer, popupButtons, saveName, holdAim;
     float lookX, lookY, lookCurve, dzLeft, dzRight, trigger, moveCurve, strafeScale;
     float carLook, carLookBack;
     float cursorSpeed, dpadSpeed, mapSpeed, dzTrigger, holdTime;
@@ -179,6 +179,7 @@ static void LoadConfig(void)
     c.backLayer   = IniF("BackLayer", 1, 0, 1) != 0;
     c.popupButtons = IniF("PopupButtons", 1, 0, 1) != 0;
     c.saveName = IniF("SaveName", 1, 0, 1) != 0;
+    c.holdAim     = IniF("HoldToAim", 1, 0, 1) != 0;
     c.holdTime    = IniF("HoldTime", 0.35f, 0.1f, 2);
     c.dzTrigger   = IniF("ThrottleDeadzone", 0.12f, 0, 0.9f);
     g_cfg.log = c.log;
@@ -252,6 +253,8 @@ int FixTextFit(void);
 #include "carlook.c"
 #include "weapons.c"
 #include "actions.c"
+static volatile LONG g_polls;           /* counts the engine's input polls */
+#include "aim.c"
 
 static void FindEngine(void)
 {
@@ -294,7 +297,6 @@ static BOOL IsVehicle(DWORD type)
 #define ID_UPRIGHT 0x2f
 static volatile LONG g_stanceRead = -1; /* -1 = the player is not on foot */
 static volatile LONG g_keyCrouch = 'C', g_keyProne = VK_NEXT, g_keyUpright = VK_PRIOR;
-static volatile LONG g_polls;           /* counts the engine's input polls */
 
 /* Looking at a container or a body, the game shows what is inside. F1 to F12 take one thing;
  * the last entry, always F12, takes everything. game.dll keeps the container's number (0 = no
@@ -373,6 +375,7 @@ static void UpdateVehicle(void)
     UpdateSpeech();
     UpdateLoot();
     LONG in = 0, stance = -1;
+    const BYTE *player = NULL;
     if (g_clGetFocus && g_clEnt) {
         int id = g_clGetFocus(FOCUS_INPUT);
         const BYTE *e = id > 0 ? g_clEnt[id] : NULL;
@@ -380,11 +383,13 @@ static void UpdateVehicle(void)
         in = IsVehicle(g_focusType);
         /* The stance changes on the simulation's player; the one that is drawn never gets it. */
         const BYTE *s = g_svEnt && id > 0 && id < 0x1000 ? g_svEnt[id] : NULL;
+        if (s && *(const DWORD *)(s + ENT_TYPE) == TAG('p','l','a','y')) player = s;
         if (!s) s = e;
         if (s && *(const DWORD *)(s + ENT_TYPE) == TAG('p','l','a','y') && s[ENT_STANCE] <= 2) stance = s[ENT_STANCE];
     }
     g_inVehicle = in;
     g_stanceRead = stance;
+    AimUpdate(player);
 }
 
 static int GameMode(const Config *c)
@@ -760,6 +765,7 @@ static void Neutral(void)
     MapSpeed(0, 0);
     g_mapPad = g_mapWas = 0;
     ForgetButtons();
+    AimStop();
     BYTE none[256] = { 0 };
     ApplyKeys(none);
     ApplyClicks(0);
@@ -827,7 +833,7 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
     if (popup != popupWas) { popupWas = popup; popupSince = now; }
     const WORD arrows = popup == POP_AMOUNT ? 0 : p->wButtons;      /* what moves the cursor */
     const BOOL moving = lx || ly || (arrows & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT));
-    BOOL waiting = FALSE;
+    BOOL waiting = FALSE, aim = FALSE;
     const WORD sideways = p->wButtons & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT);
     for (int i = 0; i < B_COUNT; i++) {
         BOOL on = i == B_LT ? p->bLeftTrigger >= c.trigger * 255
@@ -894,8 +900,13 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
                 else waiting = TRUE;
             }
             if (g_btn[i].state == S_ACT && g_btn[i].act.type == ACT_KEY) want[g_btn[i].act.code & 255] = 1;
-            if (g_btn[i].state == S_ACT && g_btn[i].act.type == ACT_MOUSE) mouse |= 1 << g_btn[i].act.code;
+            if (g_btn[i].state == S_ACT && g_btn[i].act.type == ACT_MOUSE) {
+                if (mode == MODE_FOOT && g_btn[i].act.code == 1) aim = TRUE;
+                else mouse |= 1 << g_btn[i].act.code;
+            }
         }
+        /* Held since before a menu: still aiming. */
+        if (on && held[i] == 2 && g_aimOwned && mode == MODE_FOOT && c.map[mode][i].type == ACT_MOUSE && c.map[mode][i].code == 1) aim = TRUE;
         if (!on) {
             if (g_btn[i].state == S_ACT && g_btn[i].act.type == ACT_BAR) {
                 const Action key = { ACT_KEY, BarClose() };
@@ -921,6 +932,7 @@ static void Process(const XINPUT_GAMEPAD *p, BYTE *held)
     else if (g_barSlot) { BarMove(rx, p->wButtons, now); barStick = TRUE; }
     if (!rx && !ry) barStick = FALSE;
     if (barStick) rx = ry = 0;
+    if (mode == MODE_FOOT && AimStep(aim, c.holdAim, now)) mouse |= 2;
     RunQueue(want, &mouse, &wheel);
     CheckStance();
     if (mode == MODE_MENU) {
@@ -1153,6 +1165,7 @@ static HRESULT WINAPI M_GetState(IDirectInputDeviceA *t, DWORD cb, LPVOID out)
         ReadBinding(ID_CROUCH, &g_keyCrouch);
         ReadBinding(ID_PRONE, &g_keyProne);
         ReadBinding(ID_UPRIGHT, &g_keyUpright);
+        AimBinding(g_kmConvertKey(ID_MAGNIFY));
         ReadBinding(ID_SKIP, &g_keySkip);
         ReadBinding(ID_TAKEALL, &g_keyLoot);
         for (int i = 0; i < LIST_SIZE; i++) ReadBinding(ID_F1 + i, &g_keyF[i]);
@@ -1379,7 +1392,7 @@ static void StartOnce(void)
     DeleteFileA(g_logPath);
     IniChanged();
     LoadConfig();
-    Log("Boiling Point controller mod 1.9");
+    Log("Boiling Point controller mod 1.10 test 1");
     HudInstall(HudScale(), 1);
     Log("%s", g_hudState);
 #ifdef BPC_TEST

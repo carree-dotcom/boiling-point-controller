@@ -50,7 +50,7 @@ static void Check(const char *n, int ok, const char *fmt, double a, double b)
 }
 
 /* Stand-in for the player: what the game does with its stance keys. */
-static BYTE g_ent[0x1a200], g_sv[0x1a200];   /* the player as drawn (its stance never changes) and as simulated */
+static BYTE g_ent[0x1a400], g_sv[0x1a400];   /* the player as drawn (its stance never changes) and as simulated */
 static int g_real, g_show = 1;      /* real stance; whether the mod can read it */
 static void StanceKey(int vk)
 {
@@ -531,6 +531,55 @@ static void TestActions(HMODULE px)
     Vehicle(0, 0); Focus(0); Frames(60);
 }
 
+/* Stand-in for the game's aiming switch, fed with the mouse button the engine reads. */
+static struct { int on, kind, walk, clicks, was; } g_aim;
+static void AimFrames(int ms)
+{
+    for (double end = Now() + ms / 1000.0; Now() < end;) {
+        Pump(); Poll(0.016f);
+        const int b = (*(int *)(V + RVA_BTN) & 2) != 0;
+        if (b && !g_aim.was) { g_aim.clicks++; g_aim.on = g_aim.on ? 0 : g_aim.walk ? 0 : g_aim.kind; }
+        g_aim.was = b;
+        g_sv[0x1a020] = (BYTE)g_aim.on; *(float *)(g_sv + 0x1a2d4) = g_aim.walk ? 5.0f : 0;
+        Sleep(12);
+    }
+}
+static void Aim(const char *n, int lt, int ms, int on, int clicks)
+{
+    g_aim.clicks = 0; Pad(0, lt, 0, 0, 0, 0, 0); AimFrames(ms);
+    Check(n, g_aim.on == on && g_aim.clicks == clicks, "aim=%.0f clicks=%.0f", g_aim.on, g_aim.clicks);
+}
+static void TestAim(HMODULE px)
+{
+    double (*Limit)(void) = (void *)GetProcAddress(px, "TestTurnLimit"); BYTE *g = (BYTE *)GetModuleHandleA("game.dll");
+    /* game.dll adds Magnify (6f, right mouse button) to the engine's actions; here it borrows the place of crouch */
+    int *key = (int *)(V + 0xad358); while (key[0] && key[0] != 0x0b) key += 16;
+    const int id = key[0], code = key[2]; key[0] = 0x6f; key[2] = 'M';
+    Pad(0, 0, 0, 0, 0, 0, 0); g_aim.kind = 2; Focus(0x706c6179); AimFrames(1500);
+    Pad(0, 255, 0, 0, 0, 0, 0); AimFrames(300); Check("Magnify on another key: a plain mouse button", g_aim.was && Limit() == 0.1, "down=%.0f limit=%.1f", g_aim.was, Limit());
+    Pad(0, 0, 0, 0, 0, 0, 0); AimFrames(100); g_aim.on = 0; key[2] = -3; AimFrames(1500);
+    Check("the game's turn limit looks at the mod", g && **(double **)(g + 0x6b0ee) == 0.1 && Limit() == 0.1, "%.2f %.2f", Limit(), 0.1);
+    Aim("hold LT: aims, one click", 255, 1500, 2, 1);
+    Check("and turning does not end it", Limit() > 1e20 && **(double **)(g + 0x6b0ee) > 1e20, "%g %g", Limit(), 0);
+    Aim("let go: stops, one click", 0, 1000, 0, 1); Check("normal turn limit again", Limit() == 0.1, "%.2f %.0f", Limit(), 0);
+    Pad(0, 255, 0, 0, 0, 0, 0); AimFrames(20); Pad(0, 0, 0, 0, 0, 0, 0); AimFrames(1000); Check("short pull: not aiming afterwards", !g_aim.on, "aim=%.0f clicks=%.0f", g_aim.on, g_aim.clicks);
+    for (int i = 0; i < 4; i++) { Pad(0, 255, 0, 0, 0, 0, 0); AimFrames(60); Pad(0, 0, 0, 0, 0, 0, 0); AimFrames(60); }
+    Pad(0, 255, 0, 0, 0, 0, 0); AimFrames(1200); Check("four quick pulls, then hold: aims", g_aim.on == 2, "aim=%.0f %.0f", g_aim.on, 0); AimFrames(600); Check("and stays", g_aim.on == 2, "aim=%.0f %.0f", g_aim.on, 0);
+    g_aim.on = 0; g_aim.walk = 1; Aim("walking ends it: no clicks while walking", 255, 1200, 0, 0);
+    g_aim.walk = 0; Aim("standing still: aims again", 255, 800, 2, 1);
+    g_aim.on = 0; g_aim.walk = 1; AimFrames(300); Aim("let go while walking: nothing", 0, 800, 0, 0);
+    Aim("pull while walking: one click", 255, 1000, 0, 1); g_aim.walk = 0; Aim("then stand still: aims", 255, 800, 2, 1); Aim("let go", 0, 800, 0, 1);
+    g_aim.kind = 0; Aim("a weapon that cannot aim: at most three clicks", 255, 2500, 0, 3); Aim("let go: nothing", 0, 800, 0, 0); g_aim.kind = 3;
+    g_aim.on = 3; AimFrames(100); Aim("already aiming by mouse: LT keeps it", 255, 800, 3, 0); Aim("let go: stops", 0, 800, 0, 1);
+    Aim("before a menu", 255, 600, 3, 1); Disable(1); AimFrames(400); Enable(1); Aim("menu with LT held: still aims", 255, 800, 3, 0);
+    Disable(1); Pad(0, 0, 0, 0, 0, 0, 0); AimFrames(400); Enable(1); Aim("LT let go in a menu: stops afterwards", 0, 800, 0, 1);
+    g_aim.on = 4; AimFrames(100); Aim("binoculars: LT puts them away, one click", 255, 1200, 0, 1); Aim("let go: nothing", 0, 800, 0, 0);
+    Aim("aim", 255, 600, 3, 1); g_aim.on = 4; Aim("binoculars while LT is held: left alone", 255, 600, 4, 0); Aim("let go: left alone too", 0, 600, 4, 0);
+    g_aim.on = 0; AimFrames(100); Focus(0); key[0] = id; key[2] = code; Frames(60);
+    Pad(0, 255, 0, 0, 0, 0, 0); Poll(0.016f); Check("not on foot: a plain mouse button", (*(int *)(V + RVA_BTN) & 3) == 2, "bits=%.0f %.0f", *(int *)(V + RVA_BTN), 0);
+    Pad(0, 0, 0, 0, 0, 0, 0); Poll(0.016f);
+}
+
 static void TestTapHold(void)
 {
     const WORD BK = XINPUT_GAMEPAD_BACK;
@@ -882,6 +931,7 @@ int main(int argc, char **argv)
     Pad(0, 0, 0, 0, 0, 0, 0); Sleep(300);
 
     if (argc > 2 && !strcmp(argv[2], "car")) { TestOldKey(); TestCarLook(px); TestMapMode(px); printf("\n%d failure(s), car view and map only\n", g_fail); Quit(g_fail ? 1 : 0); }
+    if (argc > 2 && !strcmp(argv[2], "aim")) { TestAim(px); printf("\n%d failure(s), aiming only\n", g_fail); Quit(g_fail ? 1 : 0); }
     if (argc > 2) { TestWeaponBar(px); TestCarLook(px); TestLoot(); TestVehicleMenu(); TestActions(px); TestTalkMode(); TestMapMode(px); TestPopups(px); printf("\n%d failure(s), loot, conversation and map tests only\n", g_fail); Quit(g_fail ? 1 : 0); }
 
     Run(60, 0.7);
@@ -953,7 +1003,7 @@ int main(int argc, char **argv)
 
     TestVehicle(kW, kD);
     TestCarLook(px);
-    TestTapHold();
+    TestTapHold(); TestAim(px);
     TestWeaponBar(px);
     TestLoot();
     TestVehicleMenu(); TestActions(px);
